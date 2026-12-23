@@ -1,0 +1,256 @@
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {createRoot} from 'react-dom/client';
+import {api,humanError} from './api';
+import {useLive, type EngagementEvent} from './useLive';
+import type {Session, Ball, InningsState, Bucket, Prediction, Leader, Chat, Answer, OpenOver} from './types';
+import './styles.css';
+
+const MATCH='demo';
+const PATH='/api/matches/'+MATCH;
+const BUCKETS:Bucket[]=['0-5','6-10','11+'];
+type Tab='live'|'scorecard'|'predict'|'chat';
+const INITIAL_TAB:Tab='live';
+function readSession():Session|null {try{const s=sessionStorage.getItem('krikbuzz_session');return s?JSON.parse(s):null}catch{return null}}
+function formatNumber(n:number|undefined,decimals=2) {return Number.isFinite(Number(n))?Number(n).toFixed(decimals):'—'}
+function ballMark(b:Ball) {
+  if(b.wicket)return 'W';
+  if(!b.legal) return (b.extraType || '').toLowerCase().includes('wide')?'WD'+(b.runs>1?'+'+(b.runs-1):''):'NB'+(b.runs>1?'+'+(b.runs-1):'');
+  return String(b.runs);
+}
+function colorMark(b:Ball) {return b.wicket?'wicket':b.runs===4||b.runs===6?'boundary':!b.legal?'extra':''}
+function short(s?:string) {return s||'—'}
+function ballDescription(b:Ball) {return b.commentary || (b.wicket?b.batter+' is out.':!b.legal?'Extra delivery — '+b.runs+' run'+(b.runs===1?'':'s')+'.':b.runs===0?'Dot ball.':b.runs+' run'+(b.runs===1?'':'s')+' scored.')}
+function connectionText(connection:string) {return connection==='live'?'Live connection':connection==='reconnecting'?'Reconnecting…':connection==='offline'?'Offline · last known score':connection==='connecting'?'Connecting…':'Loading match…'}
+function initials(s:string) {return s.split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase() || '?'}
+function timeText(date:string) {const d=new Date(date);return isNaN(d.getTime())?'':d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}
+
+function App() {
+  const [session,setSession]=useState<Session|null>(readSession);
+  const [tab,setTab]=useState<Tab>(INITIAL_TAB);
+  const [authOpen,setAuthOpen]=useState(false);
+  const [authMode,setAuthMode]=useState<'login'|'signup'>('login');
+  const [askOpen,setAskOpen]=useState(false);
+  const [leaders,setLeaders]=useState<Leader[]>([]);
+  const [messages,setMessages]=useState<Chat[]>([]);
+  const [engagementError,setEngagementError]=useState('');
+  const [engagementLoading,setEngagementLoading]=useState(true);
+  const [predictions,setPredictions]=useState<Prediction[]>([]);
+  const [openOver,setOpenOver]=useState<OpenOver|null>(null);
+  const [predictionVersion,setPredictionVersion]=useState(0);
+  const [adminBusy,setAdminBusy]=useState(false);
+  const [adminError,setAdminError]=useState('');
+  const [chatVersion,setChatVersion]=useState(0);
+  const [leaderVersion,setLeaderVersion]=useState(0);
+  const upsertMessage=useCallback((message:Chat)=>{
+    if(!message?.id)return;
+    setMessages(old=>old.some(x=>x.id===message.id)?old:[...old,message].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).slice(-150));
+  },[]);
+  const handleEvent=useCallback((event: EngagementEvent)=>{
+    if(event.type==='chat' && event.message)upsertMessage(event.message as Chat);
+    else if(event.type==='leaderboard' && Array.isArray(event.leaderboard))setLeaders(event.leaderboard as Leader[]);
+    else if(event.type==='prediction_settled'||event.type==='prediction_locked') {
+      setPredictionVersion(n=>n+1);setLeaderVersion(n=>n+1);
+    }
+  },[upsertMessage]);
+  const {match,score,balls,connection,lastSeq,error,retry}=useLive(MATCH,handleEvent);
+  function saveSession(s:Session|null) {
+    setSession(s);if(s)sessionStorage.setItem('krikbuzz_session',JSON.stringify(s));else sessionStorage.removeItem('krikbuzz_session');
+  }
+  function requireAuth(){setAuthMode('login');setAuthOpen(true)}
+  useEffect(()=>{
+    const ctrl=new AbortController();
+    setEngagementLoading(true);
+    Promise.allSettled([
+      api<{leaderboard:Leader[]}>(PATH+'/leaderboard',session?.token,undefined,ctrl.signal),
+      api<{messages:Chat[]}>(PATH+'/chat',session?.token,undefined,ctrl.signal)
+    ]).then(([leader,chat])=>{
+      if(ctrl.signal.aborted)return;
+      if(leader.status==='fulfilled')setLeaders(leader.value.leaderboard);
+      if(chat.status==='fulfilled')setMessages(old=>Array.from(new Map([...chat.value.messages,...old].map(m=>[m.id,m])).values()).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).slice(-150));
+      setEngagementError(leader.status==='rejected'?'Leaderboard unavailable.':chat.status==='rejected'?'Chat history unavailable.':'');
+      setEngagementLoading(false);
+    });
+    return ()=>ctrl.abort();
+  },[session?.token,connection==='live',chatVersion,leaderVersion]);
+  useEffect(()=>{
+    if(!session){setPredictions([]);setOpenOver(null);return;}
+    const ctrl=new AbortController();
+    api<{predictions:Prediction[];openOver:OpenOver|null}>(PATH+'/predictions/me',session.token,undefined,ctrl.signal)
+      .then(r=>{if(!ctrl.signal.aborted){setPredictions(r.predictions);setOpenOver(r.openOver)}})
+      .catch(()=>{if(!ctrl.signal.aborted)setOpenOver(null)});
+    return ()=>ctrl.abort();
+  },[session?.token,score?.innings,score?.currentOver,score?.predictionOver,predictionVersion,connection==='live']);
+  const displayOver=session?openOver:(score?.predictionOver!=null?{innings:score.predictionInnings||score.innings,over:score.predictionOver}:null);
+  const currentPrediction=displayOver?predictions.find(p=>p.innings===displayOver.innings&&p.over===displayOver.over):undefined;
+  async function simulate(){if(!session)return;setAdminBusy(true);setAdminError('');try{await api(PATH+'/simulate',session.token,{})}catch(e){setAdminError(humanError(e))}finally{setAdminBusy(false)}}
+  function nav(t:Tab){setTab(t);if(window.innerWidth<768)document.getElementById('match-content')?.scrollIntoView({behavior:'smooth',block:'start'})}
+  const predictionProps={session,score,displayOver,currentPrediction,connected:connection==='live',onAuth:requireAuth,onSubmitted:(p:Prediction)=>{setPredictions(old=>[p,...old.filter(x=>x.innings!==p.innings||x.over!==p.over)]);setPredictionVersion(n=>n+1)}};
+  return <div className="app">
+    <header className="site-header">
+      <div className="header-inner">
+        <a className="brand" href="/" aria-label="Krikbuzz Live home"><span className="brand-mark">K<span>·</span></span><span>krikbuzz<span className="brand-live">live</span></span></a>
+        <nav className="global-nav" aria-label="Main navigation"><button className="nav-link active" onClick={()=>nav('live')}>Match centre</button><button className="nav-link" onClick={()=>nav('scorecard')}>Scorecard</button><button className="nav-link" onClick={()=>nav('predict')}>Predictions</button></nav>
+        <div className="header-actions">
+          {session?<><span className="account-pill"><span className="avatar-small">{initials(session.user.name)}</span><span className="account-name">{session.user.name}</span>{session.user.role==='admin'&&<span className="badge">Admin</span>}</span><button className="button button-light small" onClick={()=>saveSession(null)}>Sign out</button></>:<><button className="button button-light small" onClick={requireAuth}>Sign in</button><button className="button button-primary small" onClick={()=>{setAuthMode('signup');setAuthOpen(true)}}>Join</button></>}
+        </div>
+      </div>
+    </header>
+    <main className="page-shell">
+      <div className="breadcrumbs"><span>Cricket</span><span className="crumb-divider">/</span><span>T20</span><span className="crumb-divider">/</span><strong>Match centre</strong></div>
+      <div className="page-intro">
+        <div><p className="eyebrow">T20 demo match</p><h1>Live match centre</h1><p className="subtitle">Follow every delivery, predict the next over and talk cricket.</p></div>
+        <div className={'connection '+connection}><span className="connection-dot" />{connectionText(connection)}</div>
+      </div>
+      <section aria-label="Live scoreboard" className="scoreboard">
+        <div className="score-top"><span className="live-label"><span/> {score?.matchResult?'SIMULATION':'LIVE DEMO'}</span><span className="muted">T20 · {score?.cycle? 'Match '+score.cycle:'Live simulator'}</span><span className="muted score-sequence">Event #{lastSeq.toLocaleString()}</span></div>
+        {score?<Scoreboard score={score} balls={balls}/>:<div className="score-skeleton" role="status"><div className="skeleton line-long"/><div className="skeleton line-short"/><div className="skeleton line-long"/><p className="muted">Connecting to the match…</p></div>}
+        {score?.matchResult&&<div className="result-banner">{score.matchResult}</div>}
+        {connection!=='live'&&score&&<div className="notice warning">Showing last known score. Attempting to reconnect automatically.</div>}
+        {error&&<div className="notice error">{error} <button className="text-button" onClick={retry}>Retry</button></div>}
+        <div className="score-bottom"><span>Simulated match · not a real sporting event</span>{session?.user.role==='admin'&&<button className="button button-light small" disabled={adminBusy} onClick={simulate}>{adminBusy?'Sending…':'Simulate delivery'}</button>}{adminError&&<span className="error-text">{adminError}</span>}</div>
+      </section>
+      <nav className="match-tabs" aria-label="Match sections">
+        {([{id:'live',label:'Live feed'},{id:'scorecard',label:'Scorecard'},{id:'predict',label:'Predictions'},{id:'chat',label:'Fan chat'}] as const).map(t=><button className={tab===t.id?'tab active':'tab'} key={t.id} onClick={()=>nav(t.id)} aria-current={tab===t.id?'page':undefined}>{t.label}</button>)}
+        <button className="tab ask-tab" onClick={()=>setAskOpen(true)}><span>✦</span> Ask the match</button>
+      </nav>
+      <div className="content-grid" id="match-content">
+        <div className="primary-content">
+          {tab==='live'&&<><CurrentPlayers score={score}/><BallFeed balls={balls} connection={connection}/></>}
+          {tab==='scorecard'&&<Scorecard score={score}/>}
+          {tab==='predict'&&<><PredictionPanel {...predictionProps}/><section className="panel"><div className="panel-heading"><h2>Your predictions</h2><span className="badge">{predictions.length}</span></div>{!session?<p className="empty-state">Sign in to track your predictions.</p>:predictions.length?<div className="history-list">{predictions.map(p=><div className="history-row" key={p.id}><span>Innings {p.innings} · Over {p.over}</span><strong>{p.bucket} runs</strong><span className="badge">{p.status}{p.points!=null?' · '+p.points+' pts':''}</span></div>)}</div>:<p className="empty-state">No predictions yet. Pick a bucket for the next over.</p>}</section></>}
+          {tab==='chat'&&<ChatPanel messages={messages} session={session} onAuth={requireAuth} onMessage={upsertMessage} expanded />}
+        </div>
+        <aside className="sidebar">
+          {tab!=='predict'&&<PredictionPanel {...predictionProps}/>}
+          <Leaderboard leaders={leaders} loading={engagementLoading} error={engagementError} user={session?.user.id} onRetry={()=>setLeaderVersion(v=>v+1)}/>
+          <section className="panel ask-card"><div className="ask-symbol">✦</div><div><h2>Ask the match</h2><p className="muted">Get answers from the stored match statistics.</p></div><button className="button button-light full" onClick={()=>setAskOpen(true)}>Ask a question <span aria-hidden="true">→</span></button></section>
+          {tab!=='chat'&&<ChatPanel messages={messages} session={session} onAuth={requireAuth} onMessage={upsertMessage} />}
+        </aside>
+      </div>
+      <footer className="site-footer"><strong>krikbuzz live</strong><span>Built for cricket fans · simulated T20 data</span></footer>
+    </main>
+    {authOpen&&<AuthDialog mode={authMode} setMode={setAuthMode} onClose={()=>setAuthOpen(false)} onSession={s=>{saveSession(s);setAuthOpen(false)}}/>}
+    {askOpen&&<AskDialog session={session} onClose={()=>setAskOpen(false)} onAuth={()=>{setAskOpen(false);requireAuth()}}/>}
+  </div>;
+}
+
+function Scoreboard({score,balls}:{score:InningsState;balls:Ball[]}) {
+  const prev=score.inningsHistory?.slice(-1)[0];
+  const latest=balls.filter(b=>b.innings===score.innings&&b.over===score.currentOver).slice(-12);
+  const remaining=score.target!=null?Math.max(0,score.target-score.runs):null;
+  const remainingBalls=Math.max(0,120-score.legalBalls);
+  return <>
+    <div className="score-grid">
+      <div className="team-score main-team">
+        <div className="team-info"><span className="team-crest primary">{short(score.battingTeam?.shortName)}</span><span><strong>{score.battingTeam?.name||'Batting team'}</strong><small>Batting · innings {score.inningsNumber||((score.innings-1)%2+1)}</small></span></div>
+        <div className="score-number" role="status" aria-live="polite">{score.runs}<span>/{score.wickets}</span><small>{score.overs} overs</small></div>
+      </div>
+      <div className="vs-mark">vs</div>
+      <div className="team-score away-team">
+        <div className="team-info"><span className="team-crest secondary">{short(score.bowlingTeam?.shortName)}</span><span><strong>{score.bowlingTeam?.name||'Bowling team'}</strong><small>{score.target!=null?'First innings':'Bowling'}</small></span></div>
+        {score.target!=null?<div className="other-score">{prev?.runs??score.target-1}<span>/{prev?.wickets??'–'}</span><small>{prev?.overs?prev.overs+' overs':'Target '+score.target}</small></div>:<div className="other-score other-pending">Yet to bat</div>}
+      </div>
+    </div>
+    <div className="score-detail">
+      <div><span className="metric-label">Current run rate</span><strong>{formatNumber(score.runRate)}</strong></div>
+      {score.target!=null&&<><div><span className="metric-label">Target</span><strong>{score.target}</strong></div><div><span className="metric-label">Required run rate</span><strong>{remainingBalls?formatNumber((remaining||0)*6/remainingBalls):'—'}</strong></div></>}
+      <div className="current-over"><span className="metric-label">Over {score.currentOver}</span><div className="ball-marks">{latest.length?latest.map(b=><span key={b.seq} className={'ball-mark '+colorMark(b)} title={ballDescription(b)}>{ballMark(b)}</span>):<span className="muted">Awaiting delivery</span>}</div></div>
+    </div>
+    {remaining!=null&&<div className="chase-message">{score.battingTeam?.name} need <strong>{remaining} runs</strong> from <strong>{remainingBalls} balls</strong>.</div>}
+  </>;
+}
+function CurrentPlayers({score}:{score:InningsState|null}) {
+  if(!score)return null;
+  const inPlay=[score.striker,score.nonStriker].filter(Boolean);
+  return <section className="panel player-panel"><div className="panel-heading"><h2>At the crease</h2><span className="subtle-label">Live figures</span></div>
+    <div className="table-wrap"><table><thead><tr><th scope="col">Batter</th><th scope="col">R</th><th scope="col">B</th><th scope="col">4s</th><th scope="col">6s</th><th scope="col">SR</th></tr></thead><tbody>{(score.batting||[]).filter(p=>inPlay.includes(p.player)).map(p=><tr key={p.player}><th scope="row">{p.player}{p.player===score.striker&&<span className="striker-mark"> *</span>}</th><td><strong>{p.runs}</strong></td><td>{p.balls}</td><td>{p.fours}</td><td>{p.sixes}</td><td>{p.balls?formatNumber(p.runs*100/p.balls,1):'0.0'}</td></tr>)}</tbody></table></div>
+    <div className="bowler-strip"><span>Current bowler</span><strong>{score.bowler||'—'}</strong>{(score.bowling||[]).filter(b=>b.player===score.bowler).map(b=><span key={b.player}>{b.wickets}/{b.runs} · {b.overs} ov</span>)}</div>
+  </section>
+}
+function BallFeed({balls,connection}:{balls:Ball[];connection:string}) {
+  const [limit,setLimit]=useState(45);
+  const shown=useMemo(()=>[...balls].reverse().slice(0,limit),[balls,limit]);
+  return <section className="panel feed-panel"><div className="panel-heading"><div><h2>Ball-by-ball</h2><p className="muted">Latest deliveries first</p></div><span className="badge live-badge"><span className="status-dot"/>{connection==='live'?'Updating':connection}</span></div>
+    {!shown.length?<div className="empty-state">Waiting for the first delivery…</div>:<ol className="timeline">
+      {shown.map((b,i)=><React.Fragment key={b.seq}>
+        {(i===0||shown[i-1]?.innings!==b.innings||shown[i-1]?.over!==b.over)&&<li className="over-label">Innings {b.state?.inningsNumber||((b.innings-1)%2+1)} · Over {b.over}</li>}
+        <li className="timeline-event"><span className={'timeline-mark '+colorMark(b)}>{ballMark(b)}</span><div className="timeline-detail"><div className="event-top"><strong>{b.wicket?'Wicket':b.runs===6?'Six runs':b.runs===4?'Four runs':!b.legal?'Extra delivery':b.runs===0?'Dot ball':b.runs+' run'+(b.runs===1?'':'s')}</strong><span>{(b.over-1)+'.'+b.ballNumber} · #{b.seq}</span></div><p>{ballDescription(b)}</p><div className="event-meta">{b.bowler&&b.batter?<span>{b.bowler} to {b.batter}</span>:null}{b.commentarySource==='groq'&&<span className="ai-tag">AI commentary</span>}</div></div></li></React.Fragment>)}
+    </ol>}
+    {balls.length>limit&&<button className="button button-light full feed-more" onClick={()=>setLimit(n=>n+45)}>Show older deliveries</button>}
+  </section>
+}
+function Scorecard({score}:{score:InningsState|null}) {
+  const [selection,setSelection]=useState('current');
+  if(!score)return <section className="panel empty-state">Loading scorecard…</section>;
+  const history=score.inningsHistory||[];
+  const s=selection==='current'?score:history[Number(selection)]||score;
+  return <section className="panel"><div className="panel-heading"><h2>Full scorecard</h2><select aria-label="Select innings" value={selection} onChange={e=>setSelection(e.target.value)}><option value="current">Current innings</option>{history.map((h,i)=><option value={i} key={i}>{h.battingTeam?.name||'Innings '+(i+1)}</option>)}</select></div>
+    <div className="scorecard-banner"><strong>{s.battingTeam?.name||'Batting team'}</strong><span>{s.runs}/{s.wickets} ({s.overs} ov)</span></div>
+    <div className="table-wrap"><table><thead><tr><th scope="col">Batting</th><th scope="col">R</th><th scope="col">B</th><th scope="col">4s</th><th scope="col">6s</th><th scope="col">SR</th></tr></thead><tbody>{(s.batting||[]).map(p=><tr key={p.player}><th scope="row">{p.player}<small className="table-small">{p.dismissed?'Out':'Not out'}</small></th><td><strong>{p.runs}</strong></td><td>{p.balls}</td><td>{p.fours}</td><td>{p.sixes}</td><td>{p.balls?formatNumber(p.runs*100/p.balls,1):'0.0'}</td></tr>)}</tbody></table></div>
+    <div className="summary-row"><span>Extras</span><strong>{s.extras}</strong><span>Total</span><strong>{s.runs}/{s.wickets}</strong></div>
+    <div className="section-divider"/><div className="panel-heading"><h2>Bowling</h2></div>
+    <div className="table-wrap"><table><thead><tr><th scope="col">Bowler</th><th scope="col">O</th><th scope="col">R</th><th scope="col">W</th><th scope="col">Econ</th></tr></thead><tbody>{(s.bowling||[]).map(p=><tr key={p.player}><th scope="row">{p.player}</th><td>{p.overs}</td><td>{p.runs}</td><td><strong>{p.wickets}</strong></td><td>{formatNumber(p.economy)}</td></tr>)}</tbody></table></div>
+  </section>
+}
+interface PredictionProps {session:Session|null;score:InningsState|null;displayOver:OpenOver|null;currentPrediction?:Prediction;connected:boolean;onAuth:()=>void;onSubmitted:(p:Prediction)=>void}
+function PredictionPanel({session,score,displayOver,currentPrediction,connected,onAuth,onSubmitted}:PredictionProps) {
+  const [chosen,setChosen]=useState<Bucket|null>(null);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const key=displayOver?displayOver.innings+':'+displayOver.over:'closed';
+  useEffect(()=>{setChosen(null);setError('')},[key]);
+  async function submit() {
+    if(!session){onAuth();return}
+    if(!displayOver||!chosen||!connected||busy)return;
+    setBusy(true);setError('');
+    try {const r=await api<{prediction:Prediction}>(PATH+'/predictions',session.token,{...displayOver,bucket:chosen});onSubmitted(r.prediction)}
+    catch(e){setError(humanError(e))}
+    finally{setBusy(false)}
+  }
+  const selected=currentPrediction?.bucket||chosen;
+  return <section className="panel prediction-card"><div className="panel-heading"><div><h2>Predict the next over</h2><p className="muted">Earn points for the right run range.</p></div><span className={'badge '+(displayOver&&connected?'live-badge':'')}>{displayOver&&connected?(currentPrediction?'Submitted':'Open'):'Locked'}</span></div>
+    <div className="prediction-target"> {displayOver?'Innings '+((displayOver.innings-1)%2+1)+' · Over '+displayOver.over:'Waiting for the next open over'}</div>
+    <div className="bucket-group" role="group" aria-label="Predict runs">{BUCKETS.map(b=><button key={b} className={'bucket '+(selected===b?'selected':'')} disabled={!displayOver||!connected||!!currentPrediction||busy} aria-pressed={selected===b} onClick={()=>setChosen(b)}><strong>{b}</strong><small>runs</small></button>)}</div>
+    <div className="points-note"><span><b>10</b> exact</span><span><b>3</b> adjacent</span><span><b>0</b> other</span></div>
+    <button className="button button-primary full" onClick={()=>session?void submit():onAuth()} disabled={session?(!chosen||!displayOver||!connected||!!currentPrediction||busy):false}>{!session?'Sign in to predict':currentPrediction?'Prediction submitted':busy?'Submitting…':'Confirm prediction'}</button>
+    {error&&<p role="alert" className="error-text">{error}</p>}
+  </section>
+}
+function Leaderboard({leaders,loading,error,user,onRetry}:{leaders:Leader[];loading:boolean;error:string;user?:string;onRetry:()=>void}) {
+  return <section className="panel leaderboard"><div className="panel-heading"><div><h2>Fan leaderboard</h2><p className="muted">Prediction points</p></div><span className="badge">Live</span></div>
+    {loading&&!leaders.length?<p className="empty-state">Loading rankings…</p>:leaders.length?<ol className="rank-list">{leaders.slice(0,10).map((l,i)=><li key={l.userId} className={user===l.userId?'rank-self':''}><span className={'rank '+(i===0?'rank-top':'')}>{l.rank||i+1}</span><span className="avatar-small">{initials(l.name||'Fan')}</span><span className="rank-name"><strong>{l.name}{user===l.userId?' (you)':''}</strong><small>{l.predictions} predictions</small></span><strong className="rank-points">{l.points}<small>pts</small></strong></li>)}</ol>:<div className="empty-state">No rankings yet. Make the first prediction.</div>}
+    {error&&<p className="muted">{error} <button onClick={onRetry} className="text-button">Retry</button></p>}
+  </section>
+}
+function ChatPanel({messages,session,onAuth,onMessage,expanded=false}:{messages:Chat[];session:Session|null;onAuth:()=>void;onMessage:(m:Chat)=>void;expanded?:boolean}) {
+  const [text,setText]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const listRef=useRef<HTMLDivElement|null>(null);
+  useEffect(()=>{const div=listRef.current;if(div&&div.scrollHeight-div.scrollTop-div.clientHeight<200)div.scrollTop=div.scrollHeight;},[messages]);
+  async function send(e:React.FormEvent){e.preventDefault();if(!session){onAuth();return}if(!text.trim()||busy)return;setBusy(true);setError('');try {const r=await api<{message:Chat}>(PATH+'/chat',session.token,{text:text.trim()});onMessage(r.message);setText('');}catch(e){setError(humanError(e))}finally{setBusy(false)}}
+  return <section className={'panel chat-panel '+(expanded?'expanded':'')}><div className="panel-heading"><div><h2>Fan chat</h2><p className="muted">Talk cricket with other fans.</p></div><span className="badge live-badge">Moderated</span></div>
+    <div className="chat-messages" ref={listRef} role="log" aria-live="polite">{messages.length?messages.slice(-100).map(m=><article className="chat-message" key={m.id}><span className="avatar-small">{initials(m.name||'Fan')}</span><div><div className="chat-name"><strong>{m.name}</strong><time>{timeText(m.createdAt)}</time></div><p>{m.text}</p></div></article>):<div className="empty-state">No messages yet. Start the conversation.</div>}</div>
+    {session?<form onSubmit={send} className="chat-compose"><label className="sr-only" htmlFor={expanded?'expanded-chat':'compact-chat'}>Chat message</label><input id={expanded?'expanded-chat':'compact-chat'} value={text} onChange={e=>setText(e.target.value.slice(0,500))} placeholder="Write a message…" maxLength={500}/><button className="button button-primary" disabled={!text.trim()||busy}>{busy?'…':'Send'}</button></form>:<button className="button button-light full" onClick={onAuth}>Sign in to chat</button>}
+    {error&&<p role="alert" className="error-text">{error}</p>}<small className="muted chat-note">5 messages per 10 seconds · be respectful</small>
+  </section>
+}
+function DialogShell({title,onClose,children}:{title:string;onClose:()=>void;children:React.ReactNode}) {
+  const ref=useRef<HTMLDivElement>(null);
+  useEffect(()=>{const previous=document.activeElement as HTMLElement|null;const el=ref.current;el?.focus();function escape(e:KeyboardEvent){if(e.key==='Escape')onClose();if(e.key==='Tab'&&el){const controls=Array.from(el.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href]'));if(!controls.length)return;const first=controls[0],last=controls[controls.length-1];if(e.shiftKey&&(document.activeElement===first||document.activeElement===el)){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}}document.addEventListener('keydown',escape);return()=>{document.removeEventListener('keydown',escape);previous?.focus()}},[]);
+  return <div className="dialog-backdrop" onClick={onClose}><div ref={ref} tabIndex={-1} className="dialog" role="dialog" aria-modal="true" aria-label={title} onClick={e=>e.stopPropagation()}><div className="panel-heading"><h2>{title}</h2><button className="close-button" onClick={onClose} aria-label="Close dialog">×</button></div>{children}</div></div>
+}
+function AuthDialog({mode,setMode,onClose,onSession}:{mode:'login'|'signup';setMode:(mode:'login'|'signup')=>void;onClose:()=>void;onSession:(s:Session)=>void}) {
+  const [name,setName]=useState(''),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  async function submit(e:React.FormEvent){e.preventDefault();setBusy(true);setError('');try{const s=await api<Session>('/api/auth/'+mode,undefined,mode==='signup'?{name,email,password}:{email,password});onSession(s)}catch(e){setError(humanError(e))}finally{setBusy(false)}}
+  return <DialogShell title={mode==='signup'?'Join Krikbuzz Live':'Welcome back'} onClose={onClose}><p className="muted">{mode==='signup'?'Create a fan account to predict overs and join the conversation.':'Sign in to your fan account.'}</p><form className="auth-form" onSubmit={submit}>{mode==='signup'&&<label>Full name<input required value={name} maxLength={80} autoComplete="name" onChange={e=>setName(e.target.value)}/></label>}<label>Email address<input required type="email" value={email} autoComplete="email" onChange={e=>setEmail(e.target.value)}/></label><label>Password<input required type="password" minLength={mode==='signup'?8:1} value={password} autoComplete={mode==='signup'?'new-password':'current-password'} onChange={e=>setPassword(e.target.value)}/></label>{mode==='signup'&&<small className="muted">At least 8 characters.</small>}{error&&<p className="error-text" role="alert">{error}</p>}<button className="button button-primary full" disabled={busy}>{busy?'Please wait…':mode==='signup'?'Create fan account':'Sign in'}</button></form><p className="switch-mode">{mode==='signup'?'Already registered?':'New to Krikbuzz?'} <button className="text-button" onClick={()=>{setMode(mode==='signup'?'login':'signup');setError('')}}>{mode==='signup'?'Sign in':'Create account'}</button></p></DialogShell>
+}
+function AskDialog({session,onClose,onAuth}:{session:Session|null;onClose:()=>void;onAuth:()=>void}) {
+  const [question,setQuestion]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[answer,setAnswer]=useState<Answer|null>(null);
+  async function ask(q:string){if(!session){onAuth();return}if(busy||!q.trim())return;setQuestion(q);setBusy(true);setError('');try{setAnswer(await api<Answer>(PATH+'/ask',session.token,{question:q.trim()}))}catch(e){setError(humanError(e))}finally{setBusy(false)}}
+  return <DialogShell title="Ask the match" onClose={onClose}><p className="muted">Match intelligence based on stored cricket statistics, not external speculation.</p>
+    <div className="suggestions">{['Who is the top scorer?','What is the current run rate?','Who has the most wickets?','What happened in the previous over?'].map(q=><button className="suggestion" disabled={busy} key={q} onClick={()=>ask(q)}>{q}</button>)}</div>
+    <form className="ask-form" onSubmit={e=>{e.preventDefault();ask(question)}}><label htmlFor="ask-question">Your question</label><textarea id="ask-question" maxLength={500} rows={3} value={question} onChange={e=>setQuestion(e.target.value)} placeholder="Ask about this match…"/><button className="button button-primary full" disabled={!question.trim()||busy}>{busy?'Checking match data…':!session?'Sign in to ask':'Get answer'}</button></form>
+    {error&&<p className="error-text" role="alert">{error}</p>}{answer&&<div className="answer" role="status"><span className="ai-tag">Match answer</span><p>{answer.answer}</p>{answer.asOfSeq!=null&&<small>Stored match data · Sequence {answer.asOfSeq}</small>}</div>}
+  </DialogShell>
+}
+
+createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);
