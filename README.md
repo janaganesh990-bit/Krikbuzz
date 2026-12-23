@@ -1,0 +1,40 @@
+# Krikbuzz Live
+
+Real-time simulated T20 cricket match centre for the Accio Job full-stack developer challenge. Original fictional teams, no live sports-data feed. See [approved plan](docs/plan.md).
+
+## Local development
+
+Requirements: Node.js 22+, Git, Docker Desktop with Compose. From repository root:
+
+```powershell
+npm ci
+Copy-Item .env.example .env
+# Edit .env locally. Generate a signing secret and set the admin credentials.
+docker compose up -d db
+npm run dev
+```
+
+Open http://localhost:5173 (development frontend). API: http://localhost:3000/api/health. Demo WebSocket: `ws://localhost:3000/ws?matchId=demo&since=0`.
+
+For production-style local runs: `npm run build`, then `npm start` and open http://localhost:3000.
+
+## Required configuration
+
+- `DATABASE_URL`: PostgreSQL connection URI (local Compose defaults shown in `.env.example`).
+- `JWT_SECRET`: random stable signing secret, at least 32 characters; never share it.
+- `ADMIN_EMAIL`, `ADMIN_PASSWORD`: initial admin user. Leave both unset if you do not need administrative simulation controls. Use a strong private password.
+- `GROQ_API_KEY`: your own Groq API key. No key means degraded mode, not fully compliant AI operation. Do not commit it.
+- `GROQ_MODEL`: structured-output capable model, default `openai/gpt-oss-20b`.
+- `BALL_INTERVAL_MS`: defaults to 2500.
+
+See [Security](docs/security.md). Use an isolated database for tests; simulation continuously writes records.
+
+## Verification
+
+`npm run build` and `npm test`; `npm run test:contract` and `npm run test:load` against a running server (override `TEST_BASE_URL`, `TEST_CLIENTS`, `TEST_BALLS`). Do not present desired targets as measured results.
+
+## Deployment
+
+A single long-running Node process serves API, native WebSocket and built static assets. Configure a persistent PostgreSQL database and environment secrets in a host supporting continuous processes and WebSocket upgrades. Free cloud plans may sleep or exhaust quota; no continuous availability or paid deployment is assumed. Set `NODE_ENV=production` and use HTTPS/WSS through the hosting gateway. Deployment is not complete until the hosted URL passes actual tests.
+
+See [zero-cost evaluation deployment](docs/deployment.md) for the Render Blueprint and secure Supabase connection setup.
