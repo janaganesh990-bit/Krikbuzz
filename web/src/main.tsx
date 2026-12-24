@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import React, {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {api,humanError} from './api';
 import {useLive, type EngagementEvent} from './useLive';
@@ -32,7 +32,8 @@ function App() {
   const [askOpen,setAskOpen]=useState(false);
   const [leaders,setLeaders]=useState<Leader[]>([]);
   const [messages,setMessages]=useState<Chat[]>([]);
-  const [engagementError,setEngagementError]=useState('');
+  const [leaderError,setLeaderError]=useState('');
+  const [chatError,setChatError]=useState('');
   const [engagementLoading,setEngagementLoading]=useState(true);
   const [predictions,setPredictions]=useState<Prediction[]>([]);
   const [openOver,setOpenOver]=useState<OpenOver|null>(null);
@@ -41,13 +42,14 @@ function App() {
   const [adminError,setAdminError]=useState('');
   const [chatVersion,setChatVersion]=useState(0);
   const [leaderVersion,setLeaderVersion]=useState(0);
+  const leaderLiveVersion=useRef(0);
   const upsertMessage=useCallback((message:Chat)=>{
     if(!message?.id)return;
     setMessages(old=>old.some(x=>x.id===message.id)?old:[...old,message].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).slice(-150));
   },[]);
   const handleEvent=useCallback((event: EngagementEvent)=>{
     if(event.type==='chat' && event.message)upsertMessage(event.message as Chat);
-    else if(event.type==='leaderboard' && Array.isArray(event.leaderboard))setLeaders(event.leaderboard as Leader[]);
+    else if(event.type==='leaderboard' && Array.isArray(event.leaderboard)){leaderLiveVersion.current++;setLeaders(event.leaderboard as Leader[]);setLeaderError('');}
     else if(event.type==='prediction_settled'||event.type==='prediction_locked') {
       setPredictionVersion(n=>n+1);setLeaderVersion(n=>n+1);
     }
@@ -56,22 +58,28 @@ function App() {
   function saveSession(s:Session|null) {
     setSession(s);if(s)sessionStorage.setItem('krikbuzz_session',JSON.stringify(s));else sessionStorage.removeItem('krikbuzz_session');
   }
-  function requireAuth(){setAuthMode('login');setAuthOpen(true)}
+  const requireAuth=useCallback(()=>{setAuthMode('login');setAuthOpen(true)},[]);
+  const submitPrediction=useCallback((p:Prediction)=>{setPredictions(old=>[p,...old.filter(x=>x.innings!==p.innings||x.over!==p.over)]);setPredictionVersion(n=>n+1)},[]);
+  const retryLeaderboard=useCallback(()=>setLeaderVersion(v=>v+1),[]);
+  const retryChat=useCallback(()=>setChatVersion(v=>v+1),[]);
+  // Refresh each history independently. Every prediction settlement previously
+  // re-fetched chat as well, adding avoidable database load in busy matches.
+  useEffect(()=>{
+    const ctrl=new AbortController(),version=leaderLiveVersion.current;
+    setEngagementLoading(true);
+    api<{leaderboard:Leader[]}>(PATH+'/leaderboard',session?.token,undefined,ctrl.signal)
+      .then(r=>{if(!ctrl.signal.aborted&&version===leaderLiveVersion.current){setLeaders(r.leaderboard);setLeaderError('')}})
+      .catch(()=>{if(!ctrl.signal.aborted&&version===leaderLiveVersion.current)setLeaderError('Leaderboard unavailable.')})
+      .finally(()=>{if(!ctrl.signal.aborted)setEngagementLoading(false)});
+    return ()=>ctrl.abort();
+  },[session?.token,connection==='live',leaderVersion]);
   useEffect(()=>{
     const ctrl=new AbortController();
-    setEngagementLoading(true);
-    Promise.allSettled([
-      api<{leaderboard:Leader[]}>(PATH+'/leaderboard',session?.token,undefined,ctrl.signal),
-      api<{messages:Chat[]}>(PATH+'/chat',session?.token,undefined,ctrl.signal)
-    ]).then(([leader,chat])=>{
-      if(ctrl.signal.aborted)return;
-      if(leader.status==='fulfilled')setLeaders(leader.value.leaderboard);
-      if(chat.status==='fulfilled')setMessages(old=>Array.from(new Map([...chat.value.messages,...old].map(m=>[m.id,m])).values()).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).slice(-150));
-      setEngagementError(leader.status==='rejected'?'Leaderboard unavailable.':chat.status==='rejected'?'Chat history unavailable.':'');
-      setEngagementLoading(false);
-    });
+    api<{messages:Chat[]}>(PATH+'/chat',session?.token,undefined,ctrl.signal)
+      .then(r=>{if(!ctrl.signal.aborted){setMessages(old=>Array.from(new Map([...r.messages,...old].map(m=>[m.id,m])).values()).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).slice(-150));setChatError('')}})
+      .catch(()=>{if(!ctrl.signal.aborted)setChatError('Chat history unavailable.')});
     return ()=>ctrl.abort();
-  },[session?.token,connection==='live',chatVersion,leaderVersion]);
+  },[session?.token,connection==='live',chatVersion]);
   useEffect(()=>{
     if(!session){setPredictions([]);setOpenOver(null);return;}
     const ctrl=new AbortController();
@@ -80,11 +88,11 @@ function App() {
       .catch(()=>{if(!ctrl.signal.aborted)setOpenOver(null)});
     return ()=>ctrl.abort();
   },[session?.token,score?.innings,score?.currentOver,score?.predictionOver,predictionVersion,connection==='live']);
-  const displayOver=session?openOver:(score?.predictionOver!=null?{innings:score.predictionInnings||score.innings,over:score.predictionOver}:null);
+  const displayOver=useMemo(()=>session?openOver:(score?.predictionOver!=null?{innings:score.predictionInnings||score.innings,over:score.predictionOver}:null),[session,openOver,score?.predictionInnings,score?.predictionOver,score?.innings]);
   const currentPrediction=displayOver?predictions.find(p=>p.innings===displayOver.innings&&p.over===displayOver.over):undefined;
   async function simulate(){if(!session)return;setAdminBusy(true);setAdminError('');try{await api(PATH+'/simulate',session.token,{})}catch(e){setAdminError(humanError(e))}finally{setAdminBusy(false)}}
   function nav(t:Tab){setTab(t);if(window.innerWidth<768)document.getElementById('match-content')?.scrollIntoView({behavior:'smooth',block:'start'})}
-  const predictionProps={session,score,displayOver,currentPrediction,connected:connection==='live',onAuth:requireAuth,onSubmitted:(p:Prediction)=>{setPredictions(old=>[p,...old.filter(x=>x.innings!==p.innings||x.over!==p.over)]);setPredictionVersion(n=>n+1)}};
+  const predictionProps={session,displayOver,currentPrediction,connected:connection==='live',onAuth:requireAuth,onSubmitted:submitPrediction};
   return <div className="app">
     <header className="site-header">
       <div className="header-inner">
@@ -118,13 +126,13 @@ function App() {
           {tab==='live'&&<><CurrentPlayers score={score}/><BallFeed balls={balls} connection={connection}/></>}
           {tab==='scorecard'&&<Scorecard score={score}/>}
           {tab==='predict'&&<><PredictionPanel {...predictionProps}/><section className="panel"><div className="panel-heading"><h2>Your predictions</h2><span className="badge">{predictions.length}</span></div>{!session?<p className="empty-state">Sign in to track your predictions.</p>:predictions.length?<div className="history-list">{predictions.map(p=><div className="history-row" key={p.id}><span>Innings {p.innings} · Over {p.over}</span><strong>{p.bucket} runs</strong><span className="badge">{p.status}{p.points!=null?' · '+p.points+' pts':''}</span></div>)}</div>:<p className="empty-state">No predictions yet. Pick a bucket for the next over.</p>}</section></>}
-          {tab==='chat'&&<ChatPanel messages={messages} session={session} onAuth={requireAuth} onMessage={upsertMessage} expanded />}
+          {tab==='chat'&&<ChatPanel messages={messages} session={session} onAuth={requireAuth} onMessage={upsertMessage} historyError={chatError} onRetry={retryChat} expanded />}
         </div>
         <aside className="sidebar">
           {tab!=='predict'&&<PredictionPanel {...predictionProps}/>}
-          <Leaderboard leaders={leaders} loading={engagementLoading} error={engagementError} user={session?.user.id} onRetry={()=>setLeaderVersion(v=>v+1)}/>
+          <Leaderboard leaders={leaders} loading={engagementLoading} error={leaderError} user={session?.user.id} onRetry={retryLeaderboard}/>
           <section className="panel ask-card"><div className="ask-symbol">✦</div><div><h2>Ask the match</h2><p className="muted">Get answers from the stored match statistics.</p></div><button className="button button-light full" onClick={()=>setAskOpen(true)}>Ask a question <span aria-hidden="true">→</span></button></section>
-          {tab!=='chat'&&<ChatPanel messages={messages} session={session} onAuth={requireAuth} onMessage={upsertMessage} />}
+          {tab!=='chat'&&<ChatPanel messages={messages} session={session} onAuth={requireAuth} onMessage={upsertMessage} historyError={chatError} onRetry={retryChat} />}
         </aside>
       </div>
       <footer className="site-footer"><strong>krikbuzz live</strong><span>Built for cricket fans · simulated T20 data</span></footer>
@@ -134,7 +142,7 @@ function App() {
   </div>;
 }
 
-function Scoreboard({score,balls}:{score:InningsState;balls:Ball[]}) {
+const Scoreboard=memo(function Scoreboard({score,balls}:{score:InningsState;balls:Ball[]}) {
   const prev=score.inningsHistory?.slice(-1)[0];
   const latest=balls.filter(b=>b.innings===score.innings&&b.over===score.currentOver).slice(-12);
   const remaining=score.target!=null?Math.max(0,score.target-score.runs):null;
@@ -158,28 +166,33 @@ function Scoreboard({score,balls}:{score:InningsState;balls:Ball[]}) {
     </div>
     {remaining!=null&&<div className="chase-message">{score.battingTeam?.name} need <strong>{remaining} runs</strong> from <strong>{remainingBalls} balls</strong>.</div>}
   </>;
-}
-function CurrentPlayers({score}:{score:InningsState|null}) {
+});
+const CurrentPlayers=memo(function CurrentPlayers({score}:{score:InningsState|null}) {
   if(!score)return null;
   const inPlay=[score.striker,score.nonStriker].filter(Boolean);
   return <section className="panel player-panel"><div className="panel-heading"><h2>At the crease</h2><span className="subtle-label">Live figures</span></div>
     <div className="table-wrap"><table><thead><tr><th scope="col">Batter</th><th scope="col">R</th><th scope="col">B</th><th scope="col">4s</th><th scope="col">6s</th><th scope="col">SR</th></tr></thead><tbody>{(score.batting||[]).filter(p=>inPlay.includes(p.player)).map(p=><tr key={p.player}><th scope="row">{p.player}{p.player===score.striker&&<span className="striker-mark"> *</span>}</th><td><strong>{p.runs}</strong></td><td>{p.balls}</td><td>{p.fours}</td><td>{p.sixes}</td><td>{p.balls?formatNumber(p.runs*100/p.balls,1):'0.0'}</td></tr>)}</tbody></table></div>
     <div className="bowler-strip"><span>Current bowler</span><strong>{score.bowler||'—'}</strong>{(score.bowling||[]).filter(b=>b.player===score.bowler).map(b=><span key={b.player}>{b.wickets}/{b.runs} · {b.overs} ov</span>)}</div>
   </section>
-}
-function BallFeed({balls,connection}:{balls:Ball[];connection:string}) {
+});
+const BallFeed=memo(function BallFeed({balls,connection}:{balls:Ball[];connection:string}) {
   const [limit,setLimit]=useState(45);
-  const shown=useMemo(()=>[...balls].reverse().slice(0,limit),[balls,limit]);
+  const shown=useMemo(()=>balls.slice(-limit).reverse(),[balls,limit]);
   return <section className="panel feed-panel"><div className="panel-heading"><div><h2>Ball-by-ball</h2><p className="muted">Latest deliveries first</p></div><span className="badge live-badge"><span className="status-dot"/>{connection==='live'?'Updating':connection}</span></div>
     {!shown.length?<div className="empty-state">Waiting for the first delivery…</div>:<ol className="timeline">
-      {shown.map((b,i)=><React.Fragment key={b.seq}>
-        {(i===0||shown[i-1]?.innings!==b.innings||shown[i-1]?.over!==b.over)&&<li className="over-label">Innings {b.state?.inningsNumber||((b.innings-1)%2+1)} · Over {b.over}</li>}
-        <li className="timeline-event"><span className={'timeline-mark '+colorMark(b)}>{ballMark(b)}</span><div className="timeline-detail"><div className="event-top"><strong>{b.wicket?'Wicket':b.runs===6?'Six runs':b.runs===4?'Four runs':!b.legal?'Extra delivery':b.runs===0?'Dot ball':b.runs+' run'+(b.runs===1?'':'s')}</strong><span>{(b.over-1)+'.'+b.ballNumber} · #{b.seq}</span></div><p>{ballDescription(b)}</p><div className="event-meta">{b.bowler&&b.batter?<span>{b.bowler} to {b.batter}</span>:null}{b.commentarySource==='groq'&&<span className="ai-tag">AI commentary</span>}</div></div></li></React.Fragment>)}
+      {shown.map((b,i)=><BallFeedRow key={b.seq} b={b} startsOver={i===0||shown[i-1]?.innings!==b.innings||shown[i-1]?.over!==b.over}/>)}
     </ol>}
     {balls.length>limit&&<button className="button button-light full feed-more" onClick={()=>setLimit(n=>n+45)}>Show older deliveries</button>}
   </section>
-}
-function Scorecard({score}:{score:InningsState|null}) {
+});
+// Existing rows retain object identity; commentary only updates the affected row.
+const BallFeedRow=memo(function BallFeedRow({b,startsOver}:{b:Ball;startsOver:boolean}){
+  return <>
+    {startsOver&&<li className="over-label">Innings {b.state?.inningsNumber||((b.innings-1)%2+1)} · Over {b.over}</li>}
+    <li className="timeline-event"><span className={'timeline-mark '+colorMark(b)}>{ballMark(b)}</span><div className="timeline-detail"><div className="event-top"><strong>{b.wicket?'Wicket':b.runs===6?'Six runs':b.runs===4?'Four runs':!b.legal?'Extra delivery':b.runs===0?'Dot ball':b.runs+' run'+(b.runs===1?'':'s')}</strong><span>{(b.over-1)+'.'+b.ballNumber} · #{b.seq}</span></div><p>{ballDescription(b)}</p><div className="event-meta">{b.bowler&&b.batter?<span>{b.bowler} to {b.batter}</span>:null}{b.commentarySource==='groq'&&<span className="ai-tag">AI commentary</span>}</div></div></li>
+  </>;
+});
+const Scorecard=memo(function Scorecard({score}:{score:InningsState|null}) {
   const [selection,setSelection]=useState('current');
   if(!score)return <section className="panel empty-state">Loading scorecard…</section>;
   const history=score.inningsHistory||[];
@@ -191,9 +204,9 @@ function Scorecard({score}:{score:InningsState|null}) {
     <div className="section-divider"/><div className="panel-heading"><h2>Bowling</h2></div>
     <div className="table-wrap"><table><thead><tr><th scope="col">Bowler</th><th scope="col">O</th><th scope="col">R</th><th scope="col">W</th><th scope="col">Econ</th></tr></thead><tbody>{(s.bowling||[]).map(p=><tr key={p.player}><th scope="row">{p.player}</th><td>{p.overs}</td><td>{p.runs}</td><td><strong>{p.wickets}</strong></td><td>{formatNumber(p.economy)}</td></tr>)}</tbody></table></div>
   </section>
-}
-interface PredictionProps {session:Session|null;score:InningsState|null;displayOver:OpenOver|null;currentPrediction?:Prediction;connected:boolean;onAuth:()=>void;onSubmitted:(p:Prediction)=>void}
-function PredictionPanel({session,score,displayOver,currentPrediction,connected,onAuth,onSubmitted}:PredictionProps) {
+});
+interface PredictionProps {session:Session|null;displayOver:OpenOver|null;currentPrediction?:Prediction;connected:boolean;onAuth:()=>void;onSubmitted:(p:Prediction)=>void}
+const PredictionPanel=memo(function PredictionPanel({session,displayOver,currentPrediction,connected,onAuth,onSubmitted}:PredictionProps) {
   const [chosen,setChosen]=useState<Bucket|null>(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -215,14 +228,14 @@ function PredictionPanel({session,score,displayOver,currentPrediction,connected,
     <button className="button button-primary full" onClick={()=>session?void submit():onAuth()} disabled={session?(!chosen||!displayOver||!connected||!!currentPrediction||busy):false}>{!session?'Sign in to predict':currentPrediction?'Prediction submitted':busy?'Submitting…':'Confirm prediction'}</button>
     {error&&<p role="alert" className="error-text">{error}</p>}
   </section>
-}
-function Leaderboard({leaders,loading,error,user,onRetry}:{leaders:Leader[];loading:boolean;error:string;user?:string;onRetry:()=>void}) {
+});
+const Leaderboard=memo(function Leaderboard({leaders,loading,error,user,onRetry}:{leaders:Leader[];loading:boolean;error:string;user?:string;onRetry:()=>void}) {
   return <section className="panel leaderboard"><div className="panel-heading"><div><h2>Fan leaderboard</h2><p className="muted">Prediction points</p></div><span className="badge">Live</span></div>
     {loading&&!leaders.length?<p className="empty-state">Loading rankings…</p>:leaders.length?<ol className="rank-list">{leaders.slice(0,10).map((l,i)=><li key={l.userId} className={user===l.userId?'rank-self':''}><span className={'rank '+(i===0?'rank-top':'')}>{l.rank||i+1}</span><span className="avatar-small">{initials(l.name||'Fan')}</span><span className="rank-name"><strong>{l.name}{user===l.userId?' (you)':''}</strong><small>{l.predictions} predictions</small></span><strong className="rank-points">{l.points}<small>pts</small></strong></li>)}</ol>:<div className="empty-state">No rankings yet. Make the first prediction.</div>}
     {error&&<p className="muted">{error} <button onClick={onRetry} className="text-button">Retry</button></p>}
   </section>
-}
-function ChatPanel({messages,session,onAuth,onMessage,expanded=false}:{messages:Chat[];session:Session|null;onAuth:()=>void;onMessage:(m:Chat)=>void;expanded?:boolean}) {
+});
+const ChatPanel=memo(function ChatPanel({messages,session,onAuth,onMessage,expanded=false,historyError,onRetry}:{messages:Chat[];session:Session|null;onAuth:()=>void;onMessage:(m:Chat)=>void;expanded?:boolean;historyError?:string;onRetry:()=>void}) {
   const [text,setText]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const listRef=useRef<HTMLDivElement|null>(null);
   useEffect(()=>{const div=listRef.current;if(div&&div.scrollHeight-div.scrollTop-div.clientHeight<200)div.scrollTop=div.scrollHeight;},[messages]);
@@ -230,9 +243,9 @@ function ChatPanel({messages,session,onAuth,onMessage,expanded=false}:{messages:
   return <section className={'panel chat-panel '+(expanded?'expanded':'')}><div className="panel-heading"><div><h2>Fan chat</h2><p className="muted">Talk cricket with other fans.</p></div><span className="badge live-badge">Moderated</span></div>
     <div className="chat-messages" ref={listRef} role="log" aria-live="polite">{messages.length?messages.slice(-100).map(m=><article className="chat-message" key={m.id}><span className="avatar-small">{initials(m.name||'Fan')}</span><div><div className="chat-name"><strong>{m.name}</strong><time>{timeText(m.createdAt)}</time></div><p>{m.text}</p></div></article>):<div className="empty-state">No messages yet. Start the conversation.</div>}</div>
     {session?<form onSubmit={send} className="chat-compose"><label className="sr-only" htmlFor={expanded?'expanded-chat':'compact-chat'}>Chat message</label><input id={expanded?'expanded-chat':'compact-chat'} value={text} onChange={e=>setText(e.target.value.slice(0,500))} placeholder="Write a message…" maxLength={500}/><button className="button button-primary" disabled={!text.trim()||busy}>{busy?'…':'Send'}</button></form>:<button className="button button-light full" onClick={onAuth}>Sign in to chat</button>}
-    {error&&<p role="alert" className="error-text">{error}</p>}<small className="muted chat-note">5 messages per 10 seconds · be respectful</small>
+    {historyError&&<p className="muted">{historyError} <button className="text-button" onClick={onRetry}>Retry</button></p>}{error&&<p role="alert" className="error-text">{error}</p>}<small className="muted chat-note">5 messages per 10 seconds · be respectful</small>
   </section>
-}
+});
 function DialogShell({title,onClose,children}:{title:string;onClose:()=>void;children:React.ReactNode}) {
   const ref=useRef<HTMLDivElement>(null);
   useEffect(()=>{const previous=document.activeElement as HTMLElement|null;const el=ref.current;el?.focus();function escape(e:KeyboardEvent){if(e.key==='Escape')onClose();if(e.key==='Tab'&&el){const controls=Array.from(el.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href]'));if(!controls.length)return;const first=controls[0],last=controls[controls.length-1];if(e.shiftKey&&(document.activeElement===first||document.activeElement===el)){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}}document.addEventListener('keydown',escape);return()=>{document.removeEventListener('keydown',escape);previous?.focus()}},[]);

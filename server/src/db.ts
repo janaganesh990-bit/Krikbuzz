@@ -2,6 +2,7 @@ import pg from 'pg';
 import type { Pool, PoolClient } from 'pg';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { recordCount,recordTiming } from './performance.js';
 
 /** Validate before connecting so a Supabase API URL never produces a misleading socket timeout. */
 export function parseDatabaseUrl(value: string): URL {
@@ -43,17 +44,38 @@ export async function migrateCore(pool: Pool): Promise<void> {
   const sql = await readFile(fileURLToPath(new URL('./schema.sql', import.meta.url)), 'utf8');
   await pool.query(sql);
 }
-export async function tx<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  const c = await pool.connect();
+/** The caller can supply a checked-out writer connection holding the advisory lock. */
+export async function tx<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>,
+    options:{client?:PoolClient,label?:string}={}): Promise<T> {
+  const label=options.label||'db';
+  const start=performance.now(), acquire=performance.now();
+  const c = options.client??await pool.connect();
+  recordTiming(label+'.pool_wait_ms',performance.now()-acquire);
   try {
     await c.query('BEGIN');
     const out = await fn(c);
+    const beforeCommit=performance.now();
     await c.query('COMMIT');
+    recordTiming(label+'.commit_ms',performance.now()-beforeCommit);
     return out;
   } catch (error) {
+    recordCount(label+'.transaction_failed');
     await c.query('ROLLBACK').catch(() => undefined);
     throw error;
   } finally {
-    c.release();
+    recordTiming(label+'.transaction_ms',performance.now()-start);
+    if(!options.client)c.release();
   }
+}
+
+export const distributedEvents=()=>process.env.EVENT_BUS==='redis';
+
+/** All members of one batch are appended with the corresponding durable write in one transaction.
+ * Local mode intentionally does not retain a redundant copy of every published payload.
+ */
+export async function appendOutboxEvents(c:PoolClient,matchId:string,events:any[]):Promise<void>{
+  if(!distributedEvents()||events.length===0)return;
+  await c.query(`INSERT INTO event_outbox(match_id,event)
+    SELECT $1,value FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS e(value,ord)
+    ORDER BY ord`,[matchId,JSON.stringify(events)]);
 }

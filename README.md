@@ -38,3 +38,8 @@ See [Security](docs/security.md). Use an isolated database for tests; simulation
 A single long-running Node process serves API, native WebSocket and built static assets. Configure a persistent PostgreSQL database and environment secrets in a host supporting continuous processes and WebSocket upgrades. Free cloud plans may sleep or exhaust quota; no continuous availability or paid deployment is assumed. Set `NODE_ENV=production` and use HTTPS/WSS through the hosting gateway. Deployment is not complete until the hosted URL passes actual tests.
 
 See [zero-cost evaluation deployment](docs/deployment.md) for the Render Blueprint and secure Supabase connection setup.
+
+## Performance V2
+
+Read [latency instrumentation, distributed local topology, benchmark evidence and Frankfurt cutover](docs/performance-v2.md).
+`npm run test:benchmark` compares legacy or compact WebSocket events; `TEST_BASE_URLS` supports two gateways.

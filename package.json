@@ -11,7 +11,8 @@
     "start": "node --import tsx server/src/index.ts",
     "test": "vitest run",
     "test:load": "node --import tsx tests/load.ts",
-    "test:contract": "node --import tsx tests/contract.ts"
+    "test:contract": "node --import tsx tests/contract.ts",
+    "test:benchmark": "node --import tsx tests/benchmark.ts"
   },
   "dependencies": {
     "dotenv": "^16.5.0",
@@ -20,6 +21,7 @@
     "pg": "^8.16.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "redis": "^5.12.5",
     "tsx": "^4.19.0",
     "ws": "^8.18.0",
     "zod": "^4.0.0"

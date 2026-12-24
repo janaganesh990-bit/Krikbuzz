@@ -3,6 +3,8 @@ import type { Pool, PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { answerFromFacts, classifyQuestion, generateCommentaryBatch, hasGroq, moderate, renderCommentary } from './ai.js'
+import { appendOutboxEvents, distributedEvents, tx } from './db.js'
+import { recordCount,recordTiming } from './performance.js'
 
 export type Bucket='0-5'|'6-10'|'11+'
 const buckets:Bucket[]=['0-5','6-10','11+']
@@ -15,15 +17,11 @@ type User={id:string,name:string,email:string,role:string}
 const userOf=(req:Request)=>(req as Request & {user:User}).user
 type Queryable=Pick<Pool,'query'>|Pick<PoolClient,'query'>
 type Context={matchId:string,innings:number,over:number,ball:any,overComplete:boolean,inningsComplete:boolean,overRuns:number,voidOver:boolean}
-type Options={pool:Pool,app:Application,requireAuth:RequestHandler,broadcast:(matchId:string,event:any)=>void}
+type Options={pool:Pool,app:Application,requireAuth:RequestHandler,broadcast:(matchId:string,event:any)=>void,
+  publishCommitted?:(matchId:string,events:any[])=>void|Promise<void>}
 class APIError extends Error { constructor(readonly status:number,message:string){super(message)} }
 export async function migrateEngagement(pool:Pool){
   await pool.query(await readFile(new URL('./engagement.sql',import.meta.url),'utf8'))
-}
-async function tx<T>(pool:Pool,fn:(c:PoolClient)=>Promise<T>):Promise<T>{
-  const client=await pool.connect()
-  try{await client.query('BEGIN');const result=await fn(client);await client.query('COMMIT');return result}
-  catch(e){await client.query('ROLLBACK');throw e}finally{client.release()}
 }
 const route=(fn:(req:Request,res:Response)=>Promise<unknown>):RequestHandler=>async(req,res,next)=>{
   try{await fn(req,res)}catch(e){if(e instanceof APIError)res.status(e.status).json({error:e.message});else next(e)}
@@ -49,7 +47,34 @@ async function getOpenOver(db:Queryable,matchId:string){
   const r=await db.query('SELECT innings,"over" FROM overs WHERE match_id=$1 AND status=\'open\' ORDER BY innings,"over" LIMIT 1',[matchId])
   return r.rows[0]?{innings:Number(r.rows[0].innings),over:Number(r.rows[0].over)}:null
 }
-export function createEngagement({pool,app,requireAuth,broadcast}:Options){
+export function createEngagement({pool,app,requireAuth,broadcast,publishCommitted}:Options){
+  async function publish(id:string,events:any[]){
+    if(!events.length)return
+    try{
+      if(publishCommitted)await publishCommitted(id,events)
+      else for(const event of events)broadcast(id,event)
+    }catch(e){recordCount('engagement.publish_failed');console.warn('Committed engagement notification failed',e instanceof Error?e.message:'unknown')}
+  }
+  // Short bounded local cache + single-flight aggregation: a settlement fan-out
+  // can cause many clients to request rankings at the same moment. Distributed
+  // gateways currently use DB reads to avoid stale ranks across process caches.
+  type Leaderboard=Awaited<ReturnType<typeof getLeaderboard>>
+  const leaderCache=new Map<string,{expires:number,rows?:Leaderboard,flight?:Promise<Leaderboard>}>()
+  function invalidateLeaderboard(id:string){leaderCache.delete(id)}
+  async function leaderboard(id:string):Promise<Leaderboard>{
+    if(distributedEvents())return getLeaderboard(pool,id)
+    const existing=leaderCache.get(id)
+    if(existing?.rows&&existing.expires>Date.now()){recordCount('leaderboard.cache_hit');return existing.rows}
+    if(existing?.flight){recordCount('leaderboard.coalesced');return existing.flight}
+    const entry:{expires:number,rows?:Leaderboard,flight?:Promise<Leaderboard>}={expires:0}
+    if(leaderCache.size>=128)leaderCache.delete(leaderCache.keys().next().value!)
+    leaderCache.set(id,entry)
+    entry.flight=getLeaderboard(pool,id).then(rows=>{
+      entry.rows=rows;entry.expires=Date.now()+750
+      return rows
+    }).finally(()=>{entry.flight=undefined})
+    return entry.flight
+  }
   app.post('/api/matches/:id/predictions',requireAuth,route(async(req,res)=>{
     const id=match(req),user=userOf(req), {innings,over,bucket}=req.body??{}
     if(!Number.isInteger(innings)||innings<1||!Number.isInteger(over)||over<1||!buckets.includes(bucket))throw new APIError(400,'Valid innings, over and bucket are required')
@@ -65,6 +90,7 @@ export function createEngagement({pool,app,requireAuth,broadcast}:Options){
        VALUES($1,$2,$3,$4,$5,$6) RETURNING *`,[randomUUID(),user.id,id,innings,over,bucket])
       return prediction(insert.rows[0])
     })
+    invalidateLeaderboard(id)
     res.status(201).json({prediction:row})
   }))
   app.get('/api/matches/:id/predictions/me',requireAuth,route(async(req,res)=>{
@@ -74,7 +100,7 @@ export function createEngagement({pool,app,requireAuth,broadcast}:Options){
   }))
   app.get('/api/matches/:id/leaderboard',route(async(req,res)=>{
     const id=match(req);await exists(pool,id)
-    res.json({leaderboard:await getLeaderboard(pool,id)})
+    res.json({leaderboard:await leaderboard(id)})
   }))
   app.get('/api/matches/:id/chat',route(async(req,res)=>{
     const id=match(req);await exists(pool,id)
@@ -100,12 +126,16 @@ export function createEngagement({pool,app,requireAuth,broadcast}:Options){
     let decision
     try{decision=await moderate(text)}catch{throw new APIError(503,'AI moderation is temporarily unavailable. Please try again later.')}
     if(decision.decision==='block')throw new APIError(422,'Message was blocked by moderation')
-    const insert=await pool.query(`
-      INSERT INTO chat_messages(id,user_id,match_id,text,moderation_source) VALUES($1,$2,$3,$4,$5)
-      RETURNING id,user_id,text,created_at
-    `,[randomUUID(),user.id,id,text,decision.source])
-    const message=chatMessage({...insert.rows[0],name:user.name})
-    broadcast(id,{type:'chat',message});res.status(201).json({message})
+    const insertSql=`INSERT INTO chat_messages(id,user_id,match_id,text,moderation_source) VALUES($1,$2,$3,$4,$5)
+      RETURNING id,user_id,text,created_at`
+    const params=[randomUUID(),user.id,id,text,decision.source]
+    const message=distributedEvents()?await tx(pool,async c=>{
+      const insert=await c.query(insertSql,params)
+      const message=chatMessage({...insert.rows[0],name:user.name})
+      await appendOutboxEvents(c,id,[{type:'chat',message}])
+      return message
+    },{label:'chat'}):chatMessage({...((await pool.query(insertSql,params)).rows[0]),name:user.name})
+    await publish(id,[{type:'chat',message}]);res.status(201).json({message})
   }))
   app.post('/api/matches/:id/ask',requireAuth,route(async(req,res)=>{
     const id=match(req),question=req.body?.question
@@ -134,28 +164,43 @@ export function createEngagement({pool,app,requireAuth,broadcast}:Options){
 
   /** Called inside the same scoring transaction; publish returned events only after commit. */
   async function onBall(client:PoolClient,ctx:Context):Promise<any[]>{
-    const {matchId,innings,over,ball,overComplete,inningsComplete,overRuns,voidOver}=ctx
-    await client.query(`INSERT INTO ai_jobs(match_id,seq) VALUES($1,$2) ON CONFLICT DO NOTHING`,[matchId,Number(ball.seq)])
+    const {matchId,innings,over,overComplete,inningsComplete,overRuns,voidOver}=ctx
+    // The score SQL already inserted the AI job atomically with the ball.
+    // The ordinary delivery incurs zero extra engagement round trips.
     const events:any[]=[]
-    if(overComplete||voidOver){
+    if(overComplete||voidOver||inningsComplete){
       const actual=runsBucket(overRuns)
-      const state=voidOver?'void':'settled'
-      const updated=await client.query(`
-        UPDATE predictions SET status=$4, actual_bucket=CASE WHEN $4='void' THEN NULL ELSE $5 END,
-          points=CASE WHEN $4='void' THEN 0 WHEN bucket=$5 THEN 10
+      const settlesCurrent=overComplete&&!voidOver
+      await client.query(`
+        UPDATE predictions SET status=CASE WHEN "over"=$3 AND $4::boolean THEN 'settled' ELSE 'void' END,
+          actual_bucket=CASE WHEN "over"=$3 AND $4::boolean THEN $5 ELSE NULL END,
+          points=CASE WHEN "over"<>$3 OR NOT $4::boolean THEN 0 WHEN bucket=$5 THEN 10
             WHEN abs(array_position(ARRAY['0-5','6-10','11+'],bucket)-array_position(ARRAY['0-5','6-10','11+'],$5))=1 THEN 3 ELSE 0 END,
           settled_at=clock_timestamp()
-        WHERE match_id=$1 AND innings=$2 AND "over"=$3 AND status='open'
-      `,[matchId,innings,over,state,actual])
-      events.push({type:'prediction_settled',innings,over,bucket:voidOver?null:actual,status:state})
-      if(updated.rowCount)events.push({type:'leaderboard',leaderboard:await getLeaderboard(client,matchId)})
-    }
-    if(inningsComplete){
-      const result=await client.query(`UPDATE predictions SET status='void',points=0,settled_at=clock_timestamp()
-       WHERE match_id=$1 AND innings=$2 AND status='open'`,[matchId,innings])
-      if(result.rowCount)events.push({type:'leaderboard',leaderboard:await getLeaderboard(client,matchId)})
+        WHERE match_id=$1 AND innings=$2 AND status='open' AND ("over"=$3 OR $6::boolean)
+      `,[matchId,innings,over,settlesCurrent,actual,inningsComplete])
+      events.push({type:'prediction_settled',innings,over,bucket:settlesCurrent?actual:null,status:settlesCurrent?'settled':'void'})
     }
     return events
+  }
+
+  /** Ranking aggregation after the score commits. Keep legacy leaderboard push
+   * alongside the settlement signal; failures cannot delay or undo a delivery. */
+  const leaderboardChains=new Map<string,Promise<void>>()
+  async function afterBall(ball:any,events:any[]){
+    if(!events.some(e=>e.type==='prediction_settled'))return
+    const id=String(ball.matchId)
+    invalidateLeaderboard(id)
+    const previous=leaderboardChains.get(id)??Promise.resolve()
+    const task=previous.catch(()=>undefined).then(async()=>{
+      const started=performance.now()
+      const event={type:'leaderboard',leaderboard:await leaderboard(id)}
+      if(distributedEvents())await tx(pool,c=>appendOutboxEvents(c,id,[event]),{label:'leaderboard'})
+      await publish(id,[event])
+      recordTiming('leaderboard.refresh_ms',performance.now()-started)
+    })
+    leaderboardChains.set(id,task)
+    try{await task}finally{if(leaderboardChains.get(id)===task)leaderboardChains.delete(id)}
   }
 
   let timer:ReturnType<typeof setInterval>|undefined,working=false
@@ -191,16 +236,18 @@ export function createEngagement({pool,app,requireAuth,broadcast}:Options){
               const seq=Number(job.seq),commentary=result.get(seq)
               if(!commentary)throw new Error('Missing generated commentary')
               // Lease generation guard: stale workers cannot overwrite a completed or newer claim.
-              const done=await c.query(`UPDATE ai_jobs SET status='done',lease_until=NULL,last_error=NULL,updated_at=clock_timestamp()
-                 WHERE match_id=$1 AND seq=$2 AND attempts=$3 AND status='running'`,[matchId,seq,job.attempts])
+              const done=await c.query(`WITH leased AS (
+                UPDATE ai_jobs SET status='done',lease_until=NULL,last_error=NULL,updated_at=clock_timestamp()
+                WHERE match_id=$1 AND seq=$2 AND attempts=$3 AND status='running' RETURNING match_id,seq
+              ) UPDATE balls b SET payload=b.payload||jsonb_build_object('commentary',$4::text,'commentarySource','groq')
+                FROM leased l WHERE b.match_id=l.match_id AND b.seq=l.seq`,[matchId,seq,job.attempts,commentary])
               if(!done.rowCount)continue
-              await c.query(`UPDATE balls SET payload=payload||jsonb_build_object('commentary',$3::text,'commentarySource','groq')
-                WHERE match_id=$1 AND seq=$2`,[matchId,seq,commentary])
               out.push({type:'commentary',seq,matchId,commentary,commentarySource:'groq'})
             }
+            await appendOutboxEvents(c,matchId,out)
             return out
           })
-          for(const event of emitted)broadcast(matchId,event)
+          await publish(matchId,emitted)
         }catch(err){
           // Back off on provider failure; the correct fallback line remains in the ball feed.
           const message=err instanceof Error?err.message:'AI provider failed'
@@ -221,6 +268,6 @@ export function createEngagement({pool,app,requireAuth,broadcast}:Options){
     void processJobs()
   }
   function stopWorker(){if(timer){clearInterval(timer);timer=undefined}}
-  return {onBall,startWorker,stopWorker,processJobs}
+  return {onBall,afterBall,startWorker,stopWorker,processJobs}
 }
 export {renderCommentary}
