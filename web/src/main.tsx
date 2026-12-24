@@ -1,5 +1,6 @@
 import React, {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
+import {Activity, ListOrdered, Target, MessageCircle, Sparkles, ArrowRight, Trophy, Radio, ChevronRight} from 'lucide-react';
 import {api,humanError} from './api';
 import {useLive, type EngagementEvent} from './useLive';
 import type {Session, Ball, InningsState, Bucket, Prediction, Leader, Chat, Answer, OpenOver} from './types';
@@ -91,39 +92,39 @@ function App() {
   const displayOver=useMemo(()=>session?openOver:(score?.predictionOver!=null?{innings:score.predictionInnings||score.innings,over:score.predictionOver}:null),[session,openOver,score?.predictionInnings,score?.predictionOver,score?.innings]);
   const currentPrediction=displayOver?predictions.find(p=>p.innings===displayOver.innings&&p.over===displayOver.over):undefined;
   async function simulate(){if(!session)return;setAdminBusy(true);setAdminError('');try{await api(PATH+'/simulate',session.token,{})}catch(e){setAdminError(humanError(e))}finally{setAdminBusy(false)}}
-  function nav(t:Tab){setTab(t);if(window.innerWidth<768)document.getElementById('match-content')?.scrollIntoView({behavior:'smooth',block:'start'})}
+  function nav(t:Tab){setTab(t);const tabs=document.getElementById('match-tabs');if(tabs&&tabs.getBoundingClientRect().top<0)tabs.scrollIntoView({behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'})}
   const predictionProps={session,displayOver,currentPrediction,connected:connection==='live',onAuth:requireAuth,onSubmitted:submitPrediction};
   return <div className="app">
     <header className="site-header">
       <div className="header-inner">
-        <a className="brand" href="/" aria-label="Krikbuzz Live home"><span className="brand-mark">K<span>·</span></span><span>krikbuzz<span className="brand-live">live</span></span></a>
-        <nav className="global-nav" aria-label="Main navigation"><button className="nav-link active" onClick={()=>nav('live')}>Match centre</button><button className="nav-link" onClick={()=>nav('scorecard')}>Scorecard</button><button className="nav-link" onClick={()=>nav('predict')}>Predictions</button></nav>
+        <a className="brand" href="/" aria-label="Krikbuzz Live home"><span className="brand-mark" aria-hidden="true"><Activity size={22} strokeWidth={2.7}/></span><span>krikbuzz<span className="brand-dot">.</span><span className="brand-live">LIVE</span></span></a>
+        <nav className="global-nav" aria-label="Main navigation"><button className={'nav-link '+(tab==='live'?'active':'')} onClick={()=>nav('live')}>Match centre</button><button className={'nav-link '+(tab==='scorecard'?'active':'')} onClick={()=>nav('scorecard')}>Scorecard</button><button className={'nav-link '+(tab==='predict'?'active':'')} onClick={()=>nav('predict')}>Predictions</button></nav>
         <div className="header-actions">
           {session?<><span className="account-pill"><span className="avatar-small">{initials(session.user.name)}</span><span className="account-name">{session.user.name}</span>{session.user.role==='admin'&&<span className="badge">Admin</span>}</span><button className="button button-light small" onClick={()=>saveSession(null)}>Sign out</button></>:<><button className="button button-light small" onClick={requireAuth}>Sign in</button><button className="button button-primary small" onClick={()=>{setAuthMode('signup');setAuthOpen(true)}}>Join</button></>}
         </div>
       </div>
     </header>
     <main className="page-shell">
-      <div className="breadcrumbs"><span>Cricket</span><span className="crumb-divider">/</span><span>T20</span><span className="crumb-divider">/</span><strong>Match centre</strong></div>
+      
       <div className="page-intro">
-        <div><p className="eyebrow">T20 demo match</p><h1>Live match centre</h1><p className="subtitle">Follow every delivery, predict the next over and talk cricket.</p></div>
+        <div><p className="eyebrow"><Radio size={14} aria-hidden="true"/> MATCH CENTRE</p><h1>Matchday<span className="title-dot">.</span></h1><p className="subtitle">{score?.battingTeam?.name&&score?.bowlingTeam?.name?score.battingTeam.name+' vs '+score.bowlingTeam.name:'Live T20 cricket'}</p></div>
         <div className={'connection '+connection}><span className="connection-dot" />{connectionText(connection)}</div>
       </div>
       <section aria-label="Live scoreboard" className="scoreboard">
-        <div className="score-top"><span className="live-label"><span/> {score?.matchResult?'SIMULATION':'LIVE DEMO'}</span><span className="muted">T20 · {score?.cycle? 'Match '+score.cycle:'Live simulator'}</span><span className="muted score-sequence">Event #{lastSeq.toLocaleString()}</span></div>
+        <div className="score-top"><span className={'live-label '+(connection==='live'?'is-live':'is-stale')}><span/> {score?.matchResult?'RESULT':connection==='live'?'LIVE':'SYNCING'}</span><span className="muted">Demo T20 {score?.cycle? '· Match '+score.cycle:''}</span><span className="muted score-sequence">Event #{lastSeq.toLocaleString()}</span></div>
         {score?<Scoreboard score={score} balls={balls}/>:<div className="score-skeleton" role="status"><div className="skeleton line-long"/><div className="skeleton line-short"/><div className="skeleton line-long"/><p className="muted">Connecting to the match…</p></div>}
         {score?.matchResult&&<div className="result-banner">{score.matchResult}</div>}
         {connection!=='live'&&score&&<div className="notice warning">Showing last known score. Attempting to reconnect automatically.</div>}
         {error&&<div className="notice error">{error} <button className="text-button" onClick={retry}>Retry</button></div>}
         <div className="score-bottom"><span>Simulated match · not a real sporting event</span>{session?.user.role==='admin'&&<button className="button button-light small" disabled={adminBusy} onClick={simulate}>{adminBusy?'Sending…':'Simulate delivery'}</button>}{adminError&&<span className="error-text">{adminError}</span>}</div>
       </section>
-      <nav className="match-tabs" aria-label="Match sections">
-        {([{id:'live',label:'Live feed'},{id:'scorecard',label:'Scorecard'},{id:'predict',label:'Predictions'},{id:'chat',label:'Fan chat'}] as const).map(t=><button className={tab===t.id?'tab active':'tab'} key={t.id} onClick={()=>nav(t.id)} aria-current={tab===t.id?'page':undefined}>{t.label}</button>)}
-        <button className="tab ask-tab" onClick={()=>setAskOpen(true)}><span>✦</span> Ask the match</button>
+      <nav className="match-tabs" id="match-tabs" aria-label="Match sections">
+        {([{id:'live',label:'Live',icon:Activity},{id:'scorecard',label:'Scorecard',icon:ListOrdered},{id:'predict',label:'Predict',icon:Target},{id:'chat',label:'Chat',icon:MessageCircle}] as const).map(t=><button className={tab===t.id?'tab active':'tab'} key={t.id} onClick={()=>nav(t.id)} aria-current={tab===t.id?'page':undefined}><t.icon size={18} aria-hidden="true"/>{t.label}</button>)}
+        <button className="tab ask-tab" onClick={()=>setAskOpen(true)}><Sparkles size={18} aria-hidden="true"/> <span>Ask the match</span><ChevronRight size={16} className="ask-chevron" aria-hidden="true"/></button>
       </nav>
       <div className="content-grid" id="match-content">
         <div className="primary-content">
-          {tab==='live'&&<><CurrentPlayers score={score}/><BallFeed balls={balls} connection={connection}/></>}
+          {tab==='live'&&<><BallFeed balls={balls} connection={connection}/><CurrentPlayers score={score}/></>}
           {tab==='scorecard'&&<Scorecard score={score}/>}
           {tab==='predict'&&<><PredictionPanel {...predictionProps}/><section className="panel"><div className="panel-heading"><h2>Your predictions</h2><span className="badge">{predictions.length}</span></div>{!session?<p className="empty-state">Sign in to track your predictions.</p>:predictions.length?<div className="history-list">{predictions.map(p=><div className="history-row" key={p.id}><span>Innings {p.innings} · Over {p.over}</span><strong>{p.bucket} runs</strong><span className="badge">{p.status}{p.points!=null?' · '+p.points+' pts':''}</span></div>)}</div>:<p className="empty-state">No predictions yet. Pick a bucket for the next over.</p>}</section></>}
           {tab==='chat'&&<ChatPanel messages={messages} session={session} onAuth={requireAuth} onMessage={upsertMessage} historyError={chatError} onRetry={retryChat} expanded />}
@@ -131,7 +132,7 @@ function App() {
         <aside className="sidebar">
           {tab!=='predict'&&<PredictionPanel {...predictionProps}/>}
           <Leaderboard leaders={leaders} loading={engagementLoading} error={leaderError} user={session?.user.id} onRetry={retryLeaderboard}/>
-          <section className="panel ask-card"><div className="ask-symbol">✦</div><div><h2>Ask the match</h2><p className="muted">Get answers from the stored match statistics.</p></div><button className="button button-light full" onClick={()=>setAskOpen(true)}>Ask a question <span aria-hidden="true">→</span></button></section>
+          <section className="panel ask-card"><div className="ask-symbol"><Sparkles size={22} aria-hidden="true"/></div><div><h2>Ask the match</h2><p className="muted">Get answers from the stored match statistics.</p></div><button className="button button-light full" onClick={()=>setAskOpen(true)}>Ask a question <ArrowRight size={16} aria-hidden="true"/></button></section>
           {tab!=='chat'&&<ChatPanel messages={messages} session={session} onAuth={requireAuth} onMessage={upsertMessage} historyError={chatError} onRetry={retryChat} />}
         </aside>
       </div>
@@ -160,7 +161,7 @@ const Scoreboard=memo(function Scoreboard({score,balls}:{score:InningsState;ball
       </div>
     </div>
     <div className="score-detail">
-      <div><span className="metric-label">Current run rate</span><strong>{formatNumber(score.runRate)}</strong></div>
+      <div><span className="metric-label" title="Current run rate">CRR</span><strong>{formatNumber(score.runRate)}</strong></div>
       {score.target!=null&&<><div><span className="metric-label">Target</span><strong>{score.target}</strong></div><div><span className="metric-label">Required run rate</span><strong>{remainingBalls?formatNumber((remaining||0)*6/remainingBalls):'—'}</strong></div></>}
       <div className="current-over"><span className="metric-label">Over {score.currentOver}</span><div className="ball-marks">{latest.length?latest.map(b=><span key={b.seq} className={'ball-mark '+colorMark(b)} title={ballDescription(b)}>{ballMark(b)}</span>):<span className="muted">Awaiting delivery</span>}</div></div>
     </div>
@@ -176,13 +177,13 @@ const CurrentPlayers=memo(function CurrentPlayers({score}:{score:InningsState|nu
   </section>
 });
 const BallFeed=memo(function BallFeed({balls,connection}:{balls:Ball[];connection:string}) {
-  const [limit,setLimit]=useState(45);
+  const [limit,setLimit]=useState(12);
   const shown=useMemo(()=>balls.slice(-limit).reverse(),[balls,limit]);
-  return <section className="panel feed-panel"><div className="panel-heading"><div><h2>Ball-by-ball</h2><p className="muted">Latest deliveries first</p></div><span className="badge live-badge"><span className="status-dot"/>{connection==='live'?'Updating':connection}</span></div>
+  return <section className="panel feed-panel"><div className="panel-heading"><div><h2>Latest action</h2><p className="muted">Ball-by-ball commentary</p></div><span className="badge live-badge"><span className="status-dot"/>{connection==='live'?'Updating':connection}</span></div>
     {!shown.length?<div className="empty-state">Waiting for the first delivery…</div>:<ol className="timeline">
       {shown.map((b,i)=><BallFeedRow key={b.seq} b={b} startsOver={i===0||shown[i-1]?.innings!==b.innings||shown[i-1]?.over!==b.over}/>)}
     </ol>}
-    {balls.length>limit&&<button className="button button-light full feed-more" onClick={()=>setLimit(n=>n+45)}>Show older deliveries</button>}
+    {balls.length>limit&&<button className="button button-light full feed-more" onClick={()=>setLimit(n=>n+24)}>Show older deliveries</button>}
   </section>
 });
 // Existing rows retain object identity; commentary only updates the affected row.
@@ -221,7 +222,7 @@ const PredictionPanel=memo(function PredictionPanel({session,displayOver,current
     finally{setBusy(false)}
   }
   const selected=currentPrediction?.bucket||chosen;
-  return <section className="panel prediction-card"><div className="panel-heading"><div><h2>Predict the next over</h2><p className="muted">Earn points for the right run range.</p></div><span className={'badge '+(displayOver&&connected?'live-badge':'')}>{displayOver&&connected?(currentPrediction?'Submitted':'Open'):'Locked'}</span></div>
+  return <section className="panel prediction-card"><div className="panel-heading"><div><h2><Target className="heading-icon" size={17} aria-hidden="true"/> Predict the next over</h2><p className="muted">Earn points for the right run range.</p></div><span className={'badge '+(displayOver&&connected?'live-badge':'')}>{displayOver&&connected?(currentPrediction?'Submitted':'Open'):'Locked'}</span></div>
     <div className="prediction-target"> {displayOver?'Innings '+((displayOver.innings-1)%2+1)+' · Over '+displayOver.over:'Waiting for the next open over'}</div>
     <div className="bucket-group" role="group" aria-label="Predict runs">{BUCKETS.map(b=><button key={b} className={'bucket '+(selected===b?'selected':'')} disabled={!displayOver||!connected||!!currentPrediction||busy} aria-pressed={selected===b} onClick={()=>setChosen(b)}><strong>{b}</strong><small>runs</small></button>)}</div>
     <div className="points-note"><span><b>10</b> exact</span><span><b>3</b> adjacent</span><span><b>0</b> other</span></div>
@@ -230,7 +231,7 @@ const PredictionPanel=memo(function PredictionPanel({session,displayOver,current
   </section>
 });
 const Leaderboard=memo(function Leaderboard({leaders,loading,error,user,onRetry}:{leaders:Leader[];loading:boolean;error:string;user?:string;onRetry:()=>void}) {
-  return <section className="panel leaderboard"><div className="panel-heading"><div><h2>Fan leaderboard</h2><p className="muted">Prediction points</p></div><span className="badge">Live</span></div>
+  return <section className="panel leaderboard"><div className="panel-heading"><div><h2><Trophy className="heading-icon" size={17} aria-hidden="true"/> Fan leaderboard</h2><p className="muted">Prediction points</p></div><span className="badge">Live</span></div>
     {loading&&!leaders.length?<p className="empty-state">Loading rankings…</p>:leaders.length?<ol className="rank-list">{leaders.slice(0,10).map((l,i)=><li key={l.userId} className={user===l.userId?'rank-self':''}><span className={'rank '+(i===0?'rank-top':'')}>{l.rank||i+1}</span><span className="avatar-small">{initials(l.name||'Fan')}</span><span className="rank-name"><strong>{l.name}{user===l.userId?' (you)':''}</strong><small>{l.predictions} predictions</small></span><strong className="rank-points">{l.points}<small>pts</small></strong></li>)}</ol>:<div className="empty-state">No rankings yet. Make the first prediction.</div>}
     {error&&<p className="muted">{error} <button onClick={onRetry} className="text-button">Retry</button></p>}
   </section>
@@ -240,7 +241,7 @@ const ChatPanel=memo(function ChatPanel({messages,session,onAuth,onMessage,expan
   const listRef=useRef<HTMLDivElement|null>(null);
   useEffect(()=>{const div=listRef.current;if(div&&div.scrollHeight-div.scrollTop-div.clientHeight<200)div.scrollTop=div.scrollHeight;},[messages]);
   async function send(e:React.FormEvent){e.preventDefault();if(!session){onAuth();return}if(!text.trim()||busy)return;setBusy(true);setError('');try {const r=await api<{message:Chat}>(PATH+'/chat',session.token,{text:text.trim()});onMessage(r.message);setText('');}catch(e){setError(humanError(e))}finally{setBusy(false)}}
-  return <section className={'panel chat-panel '+(expanded?'expanded':'')}><div className="panel-heading"><div><h2>Fan chat</h2><p className="muted">Talk cricket with other fans.</p></div><span className="badge live-badge">Moderated</span></div>
+  return <section className={'panel chat-panel '+(expanded?'expanded':'')}><div className="panel-heading"><div><h2><MessageCircle className="heading-icon" size={17} aria-hidden="true"/> Fan chat</h2><p className="muted">Talk cricket with other fans.</p></div><span className="badge live-badge">Moderated</span></div>
     <div className="chat-messages" ref={listRef} role="log" aria-live="polite">{messages.length?messages.slice(-100).map(m=><article className="chat-message" key={m.id}><span className="avatar-small">{initials(m.name||'Fan')}</span><div><div className="chat-name"><strong>{m.name}</strong><time>{timeText(m.createdAt)}</time></div><p>{m.text}</p></div></article>):<div className="empty-state">No messages yet. Start the conversation.</div>}</div>
     {session?<form onSubmit={send} className="chat-compose"><label className="sr-only" htmlFor={expanded?'expanded-chat':'compact-chat'}>Chat message</label><input id={expanded?'expanded-chat':'compact-chat'} value={text} onChange={e=>setText(e.target.value.slice(0,500))} placeholder="Write a message…" maxLength={500}/><button className="button button-primary" disabled={!text.trim()||busy}>{busy?'…':'Send'}</button></form>:<button className="button button-light full" onClick={onAuth}>Sign in to chat</button>}
     {historyError&&<p className="muted">{historyError} <button className="text-button" onClick={onRetry}>Retry</button></p>}{error&&<p role="alert" className="error-text">{error}</p>}<small className="muted chat-note">5 messages per 10 seconds · be respectful</small>

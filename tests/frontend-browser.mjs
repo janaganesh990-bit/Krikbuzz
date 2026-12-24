@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,writeFile,mkdir} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import express from 'express';
@@ -116,12 +116,36 @@ try{
  await until(()=>requests.filter(r=>r==='leaderboard').length>leaderBefore,'leaderboard refresh');
  await pause(200);
  assert.equal(requests.filter(r=>r==='chat').length,chatBefore);
+ if(process.env.TEST_SCREENSHOTS_DIR){
+  await mkdir(process.env.TEST_SCREENSHOTS_DIR,{recursive:true});
+  await call('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+  await pause(150);
+  const desktop=await call('Page.captureScreenshot',{format:'png'});
+  await writeFile(join(process.env.TEST_SCREENSHOTS_DIR,'desktop.png'),Buffer.from(desktop.data,'base64'));
+ }
  await call('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
  await pause(100);
  assert.equal(await evalJs("document.documentElement.scrollWidth<=window.innerWidth&&!!document.querySelector('.score-number')"),true,'390px viewport has no horizontal overflow');
+ assert.equal(await evalJs("document.querySelector('.scoreboard')&&getComputedStyle(document.querySelector('.scoreboard')).backgroundImage.includes('gradient')"),true,'Matchday scoreboard theme');
+ if(process.env.TEST_SCREENSHOTS_DIR){
+  const mobile=await call('Page.captureScreenshot',{format:'png'});
+  await writeFile(join(process.env.TEST_SCREENSHOTS_DIR,'mobile.png'),Buffer.from(mobile.data,'base64'));
+ }
+ for(const [label,selector] of [['Scorecard','.scorecard-banner'],['Predict','.prediction-card'],['Chat','.expanded.chat-panel'],['Live','.feed-panel']]){
+  await evalJs("Array.from(document.querySelectorAll('#match-tabs button')).find(b=>b.textContent.trim()==="+JSON.stringify(label)+").click()");
+  await until(()=>evalJs("!!document.querySelector("+JSON.stringify(selector)+")"),label+' tab');
+  assert.equal(await evalJs("document.documentElement.scrollWidth<=window.innerWidth"),true,label+' has no mobile horizontal overflow');
+ }
+ await evalJs("document.querySelector('.ask-tab').click()");
+ await until(()=>evalJs("!!document.querySelector('[role=dialog] textarea')"),'Ask dialog');
+ await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+ await until(()=>evalJs("!document.querySelector('[role=dialog]')"),'Escape closes dialog');
+ await call('Emulation.setDeviceMetricsOverride',{width:320,height:740,deviceScaleFactor:1,mobile:true});
+ await pause(100);
+ assert.equal(await evalJs("document.documentElement.scrollWidth<=window.innerWidth"),true,'320px viewport has no horizontal overflow');
  assert.deepEqual(browserErrors,[]);
  metrics.sort((a,b)=>a-b);
- console.log(JSON.stringify({passed:true,compactReplay:true,legacyFallback:true,commentaryPatch:true,independentHistoryRefresh:true,mobile390px:true,browserExceptions:browserErrors.length,receiptToFrameMs:{samples:metrics.length,p50:metrics[Math.floor(metrics.length*.5)],p95:metrics[Math.ceil(metrics.length*.95)-1],max:metrics.at(-1)}},null,2));
+ console.log(JSON.stringify({passed:true,compactReplay:true,legacyFallback:true,commentaryPatch:true,independentHistoryRefresh:true,mobile390px:true,mobile320px:true,tabNavigation:true,askDialog:true,browserExceptions:browserErrors.length,receiptToFrameMs:{samples:metrics.length,p50:metrics[Math.floor(metrics.length*.5)],p95:metrics[Math.ceil(metrics.length*.95)-1],max:metrics.at(-1)}},null,2));
 }finally{
  if(cdp)cdp.terminate();
  if(chrome)chrome.kill('SIGKILL');
