@@ -26,6 +26,7 @@ For production-style local runs: `npm run build`, then `npm start` and open http
 - `GROQ_API_KEY`: your own Groq API key. No key means degraded mode, not fully compliant AI operation. Do not commit it.
 - `GROQ_MODEL`: structured-output capable model, default `openai/gpt-oss-20b`.
 - `BALL_INTERVAL_MS`: defaults to 2500.
+- `SIMULATION_MATCH_IDS`: optional comma-separated lowercase match IDs; `demo` is always included, at most three total. Leave unset on free production hosting. Use `demo,practice-a,practice-b` locally to exercise isolated matches. Each simulated match owns its score, event sequences, prediction windows and chat. Extra simulations increase resource use and AI demand.
 
 See [Security](docs/security.md). Use an isolated database for tests; simulation continuously writes records.
 
@@ -41,5 +42,10 @@ See [zero-cost evaluation deployment](docs/deployment.md) for the Render Bluepri
 
 ## Performance V2
 
-Read [latency instrumentation, distributed local topology, benchmark evidence and Frankfurt cutover](docs/performance-v2.md).
+Read [latency instrumentation, distributed local topology, benchmark evidence and historical Frankfurt cutover proposal](docs/performance-v2.md).
 `npm run test:benchmark` compares legacy or compact WebSocket events; `TEST_BASE_URLS` supports two gateways.
+
+
+## V3 foundation checkpoint
+
+[Scope, AI production diagnosis, test gates and limitations](docs/v3-phase-1.md). Production remains the existing Oregon service; optional simulators are not enabled there.

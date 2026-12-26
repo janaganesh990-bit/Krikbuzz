@@ -31,8 +31,20 @@ function produce(outcome){
  balls.push(event);return event;
 }
 const one=produce(dot),two=produce(four);
+const alphaProgress=applyBall(initialState(),{...dot,runs:6,batRuns:6});
+const alphaState=alphaProgress.state;
+const alphaBall={...one,matchId:'qa-alpha',seq:1,runs:6,batRuns:6,state:alphaState,
+  score:{runs:alphaState.runs,wickets:alphaState.wickets,overs:alphaState.overs,runRate:alphaState.runRate,legalBalls:alphaState.legalBalls},
+  commentary:'Alpha test six'};
+let alphaSnapshotUnavailable=false;
 const requests=[],connections=[];
 const app=express();
+app.get('/api/matches',(_,res)=>res.json({matches:[{id:'demo',seq:balls.length,status:'live',simulationActive:true,state},
+ {id:'qa-alpha',seq:1,status:'live',simulationActive:false,state:alphaState}]}));
+app.get('/api/matches/qa-alpha',(_,res)=>{requests.push('alpha-snapshot');if(alphaSnapshotUnavailable)return res.status(503).json({error:'Test reconnect'});res.json({match:{id:'qa-alpha',seq:1,status:'live',simulationActive:false,state:alphaState}})});
+app.get('/api/matches/qa-alpha/leaderboard',(_,res)=>{requests.push('alpha-leaderboard');res.json({leaderboard:[{userId:'alpha-user',name:'Alpha fan',rank:1,points:10,predictions:1}]})});
+app.get('/api/matches/qa-alpha/chat',(_,res)=>{requests.push('alpha-chat');res.json({messages:[{id:'alpha-chat',userId:'alpha-user',name:'Alpha fan',text:'Alpha room only',createdAt:new Date().toISOString()}]})});
+app.get('/api/matches/qa-alpha/balls',(req,res)=>res.json({balls:[alphaBall].filter(b=>b.seq>Number(req.query.since))}));
 app.get('/api/matches/demo',(_,res)=>res.json({match:{id:'demo',seq:balls.length,status:'live',state}}));
 app.get('/api/matches/demo/leaderboard',(_,res)=>{requests.push('leaderboard');res.json({leaderboard:[]})});
 app.get('/api/matches/demo/chat',(_,res)=>{requests.push('chat');res.json({messages:[]})});
@@ -41,9 +53,10 @@ app.use(express.static(resolve('web/dist')));
 const server=createServer(app),hub=new WebSocketServer({server,path:'/ws'});
 hub.on('connection',(socket,req)=>{
  const url=new URL(req.url,'http://localhost'),since=Number(url.searchParams.get('since')),compact=url.searchParams.get('protocol')==='compact';
- connections.push({socket,since,compact});
+ const matchId=url.searchParams.get('matchId');
+ connections.push({socket,since,compact,matchId});
  let previous;
- for(const b of balls.filter(b=>b.seq>since)){
+ for(const b of (matchId==='qa-alpha'?[alphaBall]:balls).filter(b=>b.seq>since)){
   socket.send(JSON.stringify(compact&&compactBall(previous,b)||b));previous=b;
  }
 });
@@ -143,9 +156,41 @@ try{
  await call('Emulation.setDeviceMetricsOverride',{width:320,height:740,deviceScaleFactor:1,mobile:true});
  await pause(100);
  assert.equal(await evalJs("document.documentElement.scrollWidth<=window.innerWidth"),true,'320px viewport has no horizontal overflow');
+ // Regression: all match-scoped UI state, network cursors and cached public
+ // scorecards are independent when switching and reconnecting.
+ await until(()=>evalJs("Array.from(document.querySelectorAll('#match-select option')).some(o=>o.value==='qa-alpha')"),'match catalog loaded');
+ const switchMatch=(id)=>evalJs("(()=>{const el=document.querySelector('#match-select');el.value="+JSON.stringify(id)+";el.dispatchEvent(new Event('change',{bubbles:true}));})()");
+ await switchMatch('qa-alpha');
+ await until(()=>evalJs("document.querySelector('.score-number')?.textContent?.startsWith('6/0')&&document.querySelector('.live-label')?.textContent.includes('PAUSED')"),'alpha score and paused label');
+ await until(()=>connections.some(c=>c.matchId==='qa-alpha'&&c.since===0),'alpha connection independently starts at 0');
+ await until(()=>evalJs("document.body.textContent.includes('Alpha room only')&&document.querySelector('.rank-list')?.textContent.includes('Alpha fan')"),'alpha chat and leaderboard');
+ assert.equal(await evalJs("Array.from(document.querySelectorAll('.bucket')).every(b=>b.disabled)"),true,'paused predictions disabled');
+ await evalJs("Array.from(document.querySelectorAll('#match-tabs button')).find(b=>b.textContent.trim()==='Scorecard').click()");
+ await until(()=>evalJs("Array.from(document.querySelectorAll('th .table-small')).filter(x=>x.textContent==='Yet to bat').length===9"),'yet-to-bat labels');
+ await evalJs("document.querySelector('.ask-tab').click()");
+ await until(()=>evalJs("!!document.querySelector('.suggestion')"),'anonymous sample dialog');
+ await evalJs("document.querySelector('.suggestion').click()");
+ await until(()=>evalJs("document.querySelector('.answer')?.textContent.includes('6 runs')&&document.querySelector('.answer')?.textContent.includes('not AI')"),'guest answer uses alpha facts, correctly labeled');
+ await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+ const cacheKey='krikbuzz-public-score-snapshots-v1';
+ await until(()=>evalJs("JSON.parse(localStorage.getItem('"+cacheKey+"')||'[]').some(s=>s.matchId==='qa-alpha'&&s.seq===1)"),'alpha public scoreboard cached');
+ await switchMatch('demo');
+ await until(()=>evalJs("document.querySelector('.score-number')?.textContent?.startsWith('5/0')&&!document.body.textContent.includes('Alpha room only')&&!document.querySelector('.rank-list')?.textContent.includes('Alpha fan')"),'demo restored without alpha chat, score, or rank');
+ assert.equal(await evalJs("JSON.parse(localStorage.getItem('"+cacheKey+"')||'[]').some(s=>s.matchId==='demo')"),true,'both scoreboards cached separately');
+ // A stale or invalid cached sequence is display-only, never a resume cursor.
+ alphaSnapshotUnavailable=true;
+ await evalJs("(()=>{const key='"+cacheKey+"';const rows=JSON.parse(localStorage.getItem(key));rows.find(s=>s.matchId==='qa-alpha').seq=999;localStorage.setItem(key,JSON.stringify(rows));})()");
+ const alphaConnections=connections.filter(c=>c.matchId==='qa-alpha').length;
+ await switchMatch('qa-alpha');
+ await until(()=>evalJs("document.querySelector('.sync-time')?.textContent.includes('Cached as of')&&document.querySelector('.score-sequence')?.textContent.includes('#999')&&document.body.textContent.includes('This is not a live score')"),'offline cache clearly marked as stale');
+ assert.equal(connections.filter(c=>c.matchId==='qa-alpha').length,alphaConnections,'stale cache never starts websocket');
+ alphaSnapshotUnavailable=false;
+ await until(()=>connections.filter(c=>c.matchId==='qa-alpha').length>alphaConnections,'retry uses new alpha snapshot',7000);
+ assert.equal(connections.filter(c=>c.matchId==='qa-alpha').at(-1).since,0,'new snapshot, not cached sequence, sets replay cursor');
+ await until(()=>evalJs("document.querySelector('.score-sequence')?.textContent.includes('#1')&&!document.querySelector('.sync-time')?.textContent.includes('Cached as of')"),'authoritative snapshot replaces stale cache');
  assert.deepEqual(browserErrors,[]);
  metrics.sort((a,b)=>a-b);
- console.log(JSON.stringify({passed:true,compactReplay:true,legacyFallback:true,commentaryPatch:true,independentHistoryRefresh:true,mobile390px:true,mobile320px:true,tabNavigation:true,askDialog:true,browserExceptions:browserErrors.length,receiptToFrameMs:{samples:metrics.length,p50:metrics[Math.floor(metrics.length*.5)],p95:metrics[Math.ceil(metrics.length*.95)-1],max:metrics.at(-1)}},null,2));
+ console.log(JSON.stringify({passed:true,compactReplay:true,legacyFallback:true,commentaryPatch:true,independentHistoryRefresh:true,mobile390px:true,mobile320px:true,tabNavigation:true,askDialog:true,multiMatchSwitch:true,pausedPrediction:true,guestSnapshotAnswer:true,scorecardStatus:true,offlineCacheAndCursor:true,browserExceptions:browserErrors.length,receiptToFrameMs:{samples:metrics.length,p50:metrics[Math.floor(metrics.length*.5)],p95:metrics[Math.ceil(metrics.length*.95)-1],max:metrics.at(-1)}},null,2));
 }finally{
  if(cdp)cdp.terminate();
  if(chrome)chrome.kill('SIGKILL');
@@ -153,3 +198,4 @@ try{
  hub.close();server.close();
  await rm(profile,{recursive:true,force:true});
 }
+

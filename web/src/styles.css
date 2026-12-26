@@ -483,3 +483,16 @@ input,textarea,select {border-color:#dce3eb;color:#0c1524;min-height:40px}
  .connection {max-width:96px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+
+/* Compact match navigation and source/freshness labels. */
+.match-selector {display:flex;align-items:center;flex-wrap:wrap;gap:9px 12px;margin:0 0 12px;font-size:13px}
+.match-selector label {font-weight:700}
+.match-selector select {max-width:100%;min-width:135px;padding:8px 12px}
+.match-controls {display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.sync-time {font-size:11px;color:var(--muted,#526075);white-space:nowrap}
+.commentary-source {font-size:10px;color:var(--muted,#526075)}
+@media(max-width:600px){.match-selector{font-size:12px;gap:6px;margin-bottom:10px}.match-selector select{min-width:105px;max-width:calc(100% - 55px)}.sync-time{font-size:9px}}
+.connection.paused .connection-dot {background:#b88829;box-shadow:none}
+.connection.paused {color:#9c7429}
+.sync-time {max-width:100%;white-space:normal;text-align:right}

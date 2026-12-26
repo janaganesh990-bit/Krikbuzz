@@ -2,22 +2,39 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, humanError } from './api';
 import { BallReplayBuffer, COMPACT_PROTOCOL, isInningsState, MAX_VISIBLE_DELIVERIES, patchBallCommentary, type ReplayResult } from './liveProtocol';
 import type {Ball, Match, InningsState, Chat, Leader} from './types';
+import { readCachedScore,writeCachedScore } from './scoreSnapshotCache';
 
 export type Connection = 'loading' | 'connecting' | 'live' | 'reconnecting' | 'offline';
 export type EngagementEvent = {type:'chat'; message: Chat} | {type:'leaderboard'; leaderboard:Leader[]} | {type:'prediction_settled'; innings:number; over:number; bucket:string; status:string} | {type:string; [key:string]:unknown};
-type Feed = {score:InningsState|null; balls:Ball[]; lastSeq:number};
-const emptyFeed:Feed = {score:null,balls:[],lastSeq:0};
+type Feed = {score:InningsState|null; balls:Ball[]; lastSeq:number; syncedAt:string|null; fromCache:boolean};
+const emptyFeed:Feed = {score:null,balls:[],lastSeq:0,syncedAt:null,fromCache:false};
+function initialFeed(matchId:string):Feed {
+  const snapshot=readCachedScore(matchId);
+  return snapshot?{score:snapshot.state,balls:[],lastSeq:snapshot.seq,syncedAt:snapshot.syncedAt,fromCache:true}:emptyFeed;
+}
 const renderTimingName = 'krikbuzz:ball-receipt-to-frame';
 
 export function useLive(matchId: string, onEvent: (event: EngagementEvent)=>void) {
-  const [match, setMatch] = useState<Match|null>(null);
-  const [feed,setFeed] = useState<Feed>(emptyFeed);
+  const [match, setMatch] = useState<(Match & {simulationActive?:boolean})|null>(null);
+  const [feed,setFeed] = useState<Feed>(()=>initialFeed(matchId));
   const [connection,setConnection] = useState<Connection>('loading');
   const [error,setError] = useState('');
   const [retryCounter,setRetryCounter] = useState(0);
   const eventRef = useRef(onEvent);
+  const lastCacheWrite=useRef(0);
   const renderTrace = useRef<{seq:number; receivedAt:number}|null>(null);
   eventRef.current=onEvent;
+
+  // Public, display-only snapshots improve returning visits. Throttle writes to
+  // avoid synchronous storage on every ball. Network boot always establishes
+  // the authoritative cursor; cached sequences are never sent as replay state.
+  useEffect(()=>{
+    if(feed.fromCache||!feed.score||!feed.syncedAt)return;
+    const now=Date.now();
+    if(now-lastCacheWrite.current<15_000)return;
+    lastCacheWrite.current=now;
+    writeCachedScore({matchId,seq:feed.lastSeq,state:feed.score,syncedAt:feed.syncedAt});
+  },[matchId,feed]);
 
   // Measure browser-side receipt to committed rendering and the next visible
   // frame. This is a local performance estimate, not network/server latency.
@@ -47,7 +64,7 @@ export function useLive(matchId: string, onEvent: (event: EngagementEvent)=>void
     let replay:BallReplayBuffer|null=null;
     const ctrl=new AbortController();
     renderTrace.current=null;
-    setConnection('loading');setError('');setFeed(emptyFeed);setMatch(null);
+    setConnection('loading');setError('');setFeed(initialFeed(matchId));setMatch(null);
     function clearTimer(){if(timer){clearTimeout(timer);timer=null;}}
     function schedule(fn:()=>void,ms:number){clearTimer();if(!cancelled&&navigator.onLine)timer=setTimeout(()=>{timer=null;fn()},ms);}
     function publish(result:ReplayResult) {
@@ -63,7 +80,9 @@ export function useLive(matchId: string, onEvent: (event: EngagementEvent)=>void
       setFeed(old=>({
         balls:[...old.balls,...batch].slice(-MAX_VISIBLE_DELIVERIES),
         lastSeq:Math.max(snapshotSeq,newest.ball.seq),
-        score:ahead?newest.ball.state:old.score
+        score:ahead?newest.ball.state:old.score,
+        syncedAt:ahead?new Date().toISOString():old.syncedAt,
+        fromCache:false
       }));
     }
     function recoverConnection(reason:string, preferLegacy=false) {
@@ -153,16 +172,16 @@ export function useLive(matchId: string, onEvent: (event: EngagementEvent)=>void
       if(booting||cancelled)return;
       booting=true;
       try {
-        const response=await api<{match:Match}>('/api/matches/'+encodeURIComponent(matchId),undefined,undefined,ctrl.signal);
+        const response=await api<{match:Match & {simulationActive?:boolean}}>('/api/matches/'+encodeURIComponent(matchId),undefined,undefined,ctrl.signal);
         if(cancelled)return;
-        if(!Number.isSafeInteger(response.match?.seq)||response.match.seq<0||!isInningsState(response.match.state)) throw new Error('Invalid match snapshot');
+        if(response.match?.id!==matchId||!Number.isSafeInteger(response.match?.seq)||response.match.seq<0||!isInningsState(response.match.state)) throw new Error('Invalid match snapshot');
         setMatch(response.match);
         snapshotSeq=response.match.seq;
         currentScoreSeq=snapshotSeq;
         replay=new BallReplayBuffer(Math.max(0,snapshotSeq-150),matchId);
         // The visible score is already this fresh snapshot. The replay cursor is
         // independent and intentionally older to fill the ball-by-ball feed.
-        setFeed({score:response.match.state,balls:[],lastSeq:snapshotSeq});
+        setFeed({score:response.match.state,balls:[],lastSeq:snapshotSeq,syncedAt:new Date().toISOString(),fromCache:false});
         connect();
       } catch(e) {
         if(cancelled)return;
@@ -182,3 +201,4 @@ export function useLive(matchId: string, onEvent: (event: EngagementEvent)=>void
   },[matchId,retryCounter]);
   return {match,...feed,connection,error,retry:()=>setRetryCounter(n=>n+1)};
 }
+
