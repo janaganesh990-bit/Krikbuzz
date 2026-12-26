@@ -1,6 +1,6 @@
 import React, {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Activity, ListOrdered, Target, MessageCircle, Sparkles, ArrowRight, Trophy, Radio, ChevronRight} from 'lucide-react';
+import {Activity, ListOrdered, Target, MessageCircle, Sparkles, ArrowRight, Trophy, Radio, ChevronRight, ChartNoAxesCombined} from 'lucide-react';
 import {api,humanError} from './api';
 import {AiStatusPanel} from './AiStatusPanel';
 import {useLive, type EngagementEvent} from './useLive';
@@ -8,10 +8,12 @@ import type {Session, Ball, InningsState, Bucket, Prediction, Leader, Chat, Answ
 import { battingStatus, snapshotQuestion, SNAPSHOT_QUESTIONS } from './matchPresentation';
 import './styles.css';
 
+// Analytics is loaded only when selected; default live score payload stays small.
+const AnalyticsPanel=React.lazy(()=>import('./AnalyticsPanel').then(m=>({default:m.AnalyticsPanel})));
 const DEFAULT_MATCH='demo';
 function matchPath(matchId:string) {return '/api/matches/'+encodeURIComponent(matchId)}
 const BUCKETS:Bucket[]=['0-5','6-10','11+'];
-type Tab='live'|'scorecard'|'predict'|'chat';
+type Tab='live'|'scorecard'|'analytics'|'predict'|'chat';
 const INITIAL_TAB:Tab='live';
 function readSession():Session|null {try{const s=sessionStorage.getItem('krikbuzz_session');return s?JSON.parse(s):null}catch{return null}}
 function formatNumber(n:number|undefined,decimals=2) {return Number.isFinite(Number(n))?Number(n).toFixed(decimals):'—'}
@@ -158,13 +160,14 @@ function MatchCentre({matchId,matches,onMatch,listError,loadingMatches,refreshMa
         <div className="score-bottom"><span>Simulated match · not a real sporting event</span>{session?.user.role==='admin'&&<button className="button button-light small" disabled={adminBusy} onClick={simulate}>{adminBusy?'Sending…':'Simulate delivery'}</button>}{adminError&&<span className="error-text">{adminError}</span>}</div>
       </section>
       <nav className="match-tabs" id="match-tabs" aria-label="Match sections">
-        {([{id:'live',label:'Live',icon:Activity},{id:'scorecard',label:'Scorecard',icon:ListOrdered},{id:'predict',label:'Predict',icon:Target},{id:'chat',label:'Chat',icon:MessageCircle}] as const).map(t=><button className={tab===t.id?'tab active':'tab'} key={t.id} onClick={()=>nav(t.id)} aria-current={tab===t.id?'page':undefined}><t.icon size={18} aria-hidden="true"/>{t.label}</button>)}
+        {([{id:'live',label:'Live',icon:Activity},{id:'scorecard',label:'Scorecard',icon:ListOrdered},{id:'analytics',label:'Analytics',icon:ChartNoAxesCombined},{id:'predict',label:'Predict',icon:Target},{id:'chat',label:'Chat',icon:MessageCircle}] as const).map(t=><button className={tab===t.id?'tab active':'tab'} key={t.id} onClick={()=>nav(t.id)} aria-current={tab===t.id?'page':undefined}><t.icon size={18} aria-hidden="true"/>{t.label}</button>)}
         <button className="tab ask-tab" onClick={()=>setAskOpen(true)}><Sparkles size={18} aria-hidden="true"/> <span>Ask the match</span><ChevronRight size={16} className="ask-chevron" aria-hidden="true"/></button>
       </nav>
       <div className="content-grid" id="match-content">
         <div className="primary-content">
           {tab==='live'&&<><BallFeed balls={balls} connection={paused?'paused':connection}/><CurrentPlayers score={score}/></>}
           {tab==='scorecard'&&<Scorecard score={score}/>}
+          {tab==='analytics'&&<React.Suspense fallback={<section className="panel empty-state" role="status">Loading analytics…</section>}><AnalyticsPanel matchId={matchId} lastSeq={lastSeq} live={connection==='live'&&!paused&&!fromCache}/></React.Suspense>}
           {tab==='predict'&&<><PredictionPanel {...predictionProps}/><section className="panel"><div className="panel-heading"><h2>Your predictions</h2><span className="badge">{predictions.length}</span></div>{!session?<p className="empty-state">Sign in to track your predictions.</p>:predictions.length?<div className="history-list">{predictions.map(p=><div className="history-row" key={p.id}><span>Innings {p.innings} · Over {p.over}</span><strong>{p.bucket} runs</strong><span className="badge">{p.status}{p.points!=null?' · '+p.points+' pts':''}</span></div>)}</div>:<p className="empty-state">No predictions yet. Pick a bucket for the next over.</p>}</section></>}
           {tab==='chat'&&<ChatPanel path={PATH} messages={messages} session={session} onAuth={requireAuth} onMessage={upsertMessage} historyError={chatError} onRetry={retryChat} expanded />}
         </div>
@@ -312,7 +315,7 @@ function AskDialog({path,score,lastSeq,session,onClose,onAuth}:{path:string;scor
   return <DialogShell title="Ask the match" onClose={onClose}><p className="muted">Match intelligence based on stored cricket statistics, not external speculation.</p>{!session&&<p className="muted">Try the sample questions for deterministic answers from the scoreboard snapshot. Sign in for other questions and AI analysis.</p>}
     <div className="suggestions">{(session?[...SNAPSHOT_QUESTIONS,'What happened in the previous over?']:SNAPSHOT_QUESTIONS).map(q=><button className="suggestion" disabled={busy} key={q} onClick={()=>ask(q)}>{q}</button>)}</div>
     <form className="ask-form" onSubmit={e=>{e.preventDefault();ask(question)}}><label htmlFor="ask-question">Your question</label><textarea id="ask-question" maxLength={500} rows={3} value={question} onChange={e=>setQuestion(e.target.value)} placeholder="Ask about this match…"/><button className="button button-primary full" disabled={!question.trim()||busy}>{busy?'Checking match data…':!session?'Try sample / sign in':'Get answer'}</button></form>
-    {error&&<p className="error-text" role="alert">{error}</p>}{answer&&<div className="answer" role="status"><span className="ai-tag">{answer.source==='local-snapshot'?'Deterministic snapshot answer · not AI':'Match answer'}</span><p>{answer.answer}</p>{answer.asOfSeq!=null&&<small>Stored match data · Sequence {answer.asOfSeq}</small>}</div>}
+    {error&&<p className="error-text" role="alert">{error}</p>}{answer&&<div className="answer" role="status"><span className="ai-tag">{answer.source==='local-snapshot'?'Deterministic snapshot answer · not AI':answer.source==='groq'?'AI-classified · stored facts':'Stored-data answer'}</span><p>{answer.answer}</p>{answer.asOfSeq!=null&&<small>{answer.source==='local-snapshot'?'Scoreboard snapshot':'Stored match data'} · Sequence {answer.asOfSeq}</small>}{answer.evidence&&<details className="answer-evidence"><summary>View source evidence</summary><p className="muted">Match {answer.evidence.cycle} · Innings {answer.evidence.inningsNumber}</p>{answer.evidence.facts.length>0?<dl>{answer.evidence.facts.map(f=><React.Fragment key={f.label}><dt>{f.label}</dt><dd>{f.value}</dd></React.Fragment>)}</dl>:<p className="muted">No qualifying deliveries recorded.</p>}{answer.evidence.range&&<p>Deliveries #{answer.evidence.range.firstSeq}–#{answer.evidence.range.lastSeq}</p>}{(answer.evidence.range?.lastSeq??answer.evidence.asOfSeq)>0&&<a href={path+'/evidence/'+(answer.evidence.range?.lastSeq??answer.evidence.asOfSeq)} target="_blank" rel="noopener noreferrer">Open recorded scoring snapshot (JSON)</a>}</details>}</div>}
   </DialogShell>
 }
 

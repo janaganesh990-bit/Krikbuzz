@@ -10,6 +10,9 @@ import {createEngagement,migrateEngagement} from './engagement';
 import {createEventBus} from './event-bus';
 import {perfSnapshot,stopPerf} from './performance';
 import {registerAiStatus} from './ai-status';
+import {registerEvidence} from './evidence';
+import {registerInsights} from './insights';
+import {registerAnalytics} from './analytics';
 
 async function main(){
   if(process.env.NODE_ENV==='production' && (process.env.JWT_SECRET?.length??0)<32) throw new Error('JWT_SECRET must be at least 32 characters in production');
@@ -19,6 +22,9 @@ async function main(){
   app.use(express.json({limit:'16kb'}));
   await migrateCore(pool); await migrateEngagement(pool);
   registerAiStatus(app,pool);
+  registerEvidence(app,pool);
+  registerInsights(app,pool);
+  registerAnalytics(app,pool);
   // Public clock endpoint is intentionally minimal, for synchronizing external benchmark clocks.
   app.get('/api/performance/time',(_req,res)=>res.setHeader('Cache-Control','no-store').json({serverTime:Date.now()}));
   if(process.env.PERFORMANCE_METRICS==='true')app.get('/api/performance',(_req,res)=>res.setHeader('Cache-Control','no-store').json(perfSnapshot()));

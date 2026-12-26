@@ -1,0 +1,93 @@
+/* Isolated Matchday analytics, no additional chart runtime. */
+.analytics-stack,.analytics-panel,.analytics-model {min-width:0}
+.analytics-stack {display:flex;flex-direction:column;gap:17px}
+.analytics-refresh {flex-shrink:0;gap:6px}
+.analytics-cycle {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;min-width:0;padding:11px 12px;background:#f0f3f7;border:1px solid #e3e8ef;border-radius:10px}
+.analytics-cycle-label {display:block;font-size:13px;font-weight:770;color:#0c1524}
+.analytics-cycle small {display:block;margin-top:2px;font-size:11px;color:#526075}
+.analytics-cycle-controls {display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.analytics-cycle-controls .button {min-width:36px;padding:7px}
+.analytics-status {display:flex;justify-content:space-between;flex-wrap:wrap;gap:3px 10px;font-size:11px;line-height:1.4;color:#526075;margin:12px 0}
+.analytics-summary-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:9px;margin:14px 0}
+.analytics-summary {padding:13px;border:1px solid #e0e5ed;border-radius:11px;background:#fbfcfd;min-width:0}
+.analytics-summary-title {color:#344255;font-weight:760;font-size:12px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.analytics-summary-title i,.analytics-legend i {width:9px;height:9px;display:inline-block;flex:none;border-radius:3px}
+.analytics-summary-title span {font-size:10px;color:#5c687a;font-weight:600;margin-left:auto}
+.analytics-summary-score {display:flex;align-items:baseline;gap:8px;margin:10px 0}
+.analytics-summary-score strong {font-size:29px;line-height:1;letter-spacing:-1px;color:#0c1524;font-variant-numeric:tabular-nums}
+.analytics-summary-score span {color:#5c687a;font-size:11px;white-space:nowrap}
+.analytics-summary dl {display:flex;flex-wrap:wrap;gap:12px;margin:0 0 9px;padding:9px 0 0;border-top:1px solid #e4e8ed}
+.analytics-summary dl>div {display:grid;gap:3px;font-variant-numeric:tabular-nums;font-size:12px}
+.analytics-summary dt {color:#526075;font-size:10px}
+.analytics-summary dd {color:#19283b;font-weight:750;margin:0}
+.analytics-result {background:#e9f6d2;color:#355410;padding:10px 11px;border-radius:8px;font-size:13px;font-weight:700}
+.analytics-footnote {font-size:11px;color:#526075;line-height:1.5}
+.analytics-chart-section,.analytics-wickets {border-top:1px solid #e3e8ef;padding-top:16px;margin-top:17px;min-width:0}
+.analytics-chart-heading {display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.analytics-panel h3,.analytics-model h3 {font-size:14px;font-weight:780;letter-spacing:-.25px}
+.analytics-legend {display:flex;align-items:center;gap:7px 14px;flex-wrap:wrap;font-size:11px;color:#344255;margin:8px 0 14px}
+.analytics-legend span {display:inline-flex;align-items:center;gap:5px}
+.analytics-chart {margin:10px 0 5px;min-width:0}
+.analytics-bars {height:156px;display:grid;grid-template-columns:26px minmax(0,1fr);gap:4px}
+.analytics-bar-axis {display:flex;flex-direction:column;justify-content:space-between;text-align:right;align-self:stretch;padding-bottom:19px;color:#526075;font-size:10px;font-variant-numeric:tabular-nums}
+.analytics-bar-grid {display:grid;grid-template-columns:repeat(20,minmax(0,1fr));gap:3px;min-width:0}
+.analytics-bar-slot {height:156px;min-width:0;display:flex;flex-direction:column;align-items:center}
+.analytics-bar-pair {height:136px;width:100%;display:flex;align-items:flex-end;justify-content:center;gap:2px;min-width:0;background:linear-gradient(to bottom,#e0e5eb 0 1px,transparent 1px calc(50% - .5px),#e0e5eb calc(50% - .5px) calc(50% + .5px),transparent calc(50% + .5px) calc(100% - 1px),#d3dce7 calc(100% - 1px) 100%)}
+.analytics-bar {flex:1 1 0;max-width:14px;border-radius:2px 2px 0 0;display:block}
+.analytics-bar.partial {opacity:.55}
+.analytics-bar-label {height:20px;display:grid;place-items:center;text-align:center;color:#526075;font-size:10px}
+.analytics-axis-caption {text-align:center;color:#526075;font-size:10px;line-height:1.5;margin-top:4px}
+.analytics-worm {display:block;width:100%;height:160px}
+.analytics-table-details {border-top:1px solid #e3e8ef;margin-top:14px;padding-top:10px;font-size:12px}
+.analytics-table-details summary {cursor:pointer;color:#355410;font-weight:740;line-height:1.5;padding:5px 0}
+.analytics-table-details summary:focus-visible {outline:3px solid #7dab40;outline-offset:3px;border-radius:3px}
+.analytics-table-details .analytics-table-wrap {margin:10px 0}
+.analytics-table-details table {font-size:11px;min-width:0;white-space:nowrap}
+.analytics-table-details table caption {text-align:left;font-weight:750;margin:0 0 7px;color:#344255}
+.analytics-table-details th,.analytics-table-details td {padding:7px 6px}
+.analytics-wickets h3 {margin-bottom:10px}
+.analytics-wickets h4 {font-size:12px;color:#526075;margin:12px 0 5px;font-weight:700}
+.analytics-wickets ol {list-style:none;padding:0;margin:0}
+.analytics-wickets li {display:grid;grid-template-columns:58px minmax(0,1fr) minmax(50px,.6fr);align-items:center;gap:8px;padding:9px 0;font-size:12px;border-bottom:1px solid #edf0f4}
+.analytics-wickets li:last-child {border-bottom:0}
+.analytics-wickets li>strong {font-size:15px;color:#8f3439;font-variant-numeric:tabular-nums}
+.analytics-wickets li small {display:block;color:#526075;font-size:10px;margin-top:2px}
+.analytics-wicket-bowler {color:#526075;text-align:right;font-size:11px;overflow-wrap:anywhere}
+.analytics-model {background:#0c1524;color:#f4f6f9;border-color:#0c1524}
+.analytics-model .panel-heading h2 {display:flex;gap:6px;align-items:center;color:#f4f6f9}
+.analytics-model .panel-heading h2 svg {color:#b8f34a}
+.analytics-model .panel-heading p,.analytics-model .analytics-status {color:#c3d0df;font-size:11px;margin-top:4px}
+.analytics-model .button-light {background:#19283b;color:#e5edf8;border-color:#40506a}
+.analytics-model .button-light:hover:not(:disabled) {background:#2b3a50}
+.analytics-model-label {display:flex;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;align-items:center;background:#203247;color:#e5edf8;padding:9px 11px;border-radius:8px;font-size:12px}
+.analytics-model-label span {font-weight:710}
+.analytics-model-label small {font-size:10px;color:#c3d0df;overflow-wrap:anywhere;max-width:100%}
+.analytics-win {margin:13px 0 16px;padding:14px;background:#17253a;border:1px solid #344358;border-radius:11px}
+.analytics-win-number {display:flex;align-items:baseline;gap:9px 12px;flex-wrap:wrap}
+.analytics-win-number strong {color:#b8f34a;font-size:38px;font-weight:850;letter-spacing:-1.5px;font-variant-numeric:tabular-nums;line-height:1}
+.analytics-win-number span {font-size:12px;color:#e5edf8;font-weight:650}
+.analytics-probability {margin-top:10px}
+.analytics-probability>div:first-child {display:flex;align-items:baseline;justify-content:space-between;gap:10px;color:#e5edf8;font-size:12px}
+.analytics-probability-track {margin-top:6px;height:6px;border-radius:99px;background:#344358;overflow:hidden}
+.analytics-probability-track span {display:block;height:100%;border-radius:99px}
+.analytics-next-over {margin:13px 0 16px;padding-top:12px;border-top:1px solid #344358}
+.analytics-model-note {color:#c3d0df;font-size:11px;line-height:1.55;margin:10px 0 0}
+.analytics-model-error {padding:10px;border:1px solid #9d5057;background:#532b34;color:#ffd8d8;border-radius:8px;font-size:12px}
+.analytics-model-error button {border:0;background:none;color:#fff;text-decoration:underline;font-weight:700;padding:4px;cursor:pointer}
+.analytics-model button:focus-visible {outline:3px solid #b8f34a;outline-offset:2px}
+@media(max-width:600px){
+ .analytics-stack {gap:12px}
+ .analytics-refresh {font-size:11px}
+ .analytics-cycle {gap:8px;padding:9px}
+ .analytics-cycle-controls .button {min-height:36px}
+ .analytics-bar-grid {gap:1px}
+ .analytics-bar-pair {gap:1px}
+ .analytics-panel .panel-heading,.analytics-model .panel-heading {gap:8px}
+ .analytics-wickets li {grid-template-columns:48px minmax(0,1fr) minmax(45px,.5fr);gap:6px}
+ .analytics-summary-score strong {font-size:27px}
+ .analytics-win-number strong {font-size:34px}
+}
+@media(max-width:340px){.analytics-refresh span {display:none}.analytics-table-details th,.analytics-table-details td {padding:6px 4px}.analytics-model-label {padding:8px}}
+.analytics-model-links {display:flex;gap:8px 14px;flex-wrap:wrap;margin-top:9px;font-size:11px}
+.analytics-model-links a {color:#b8f34a;text-decoration:underline;text-underline-offset:2px}
+.analytics-model-links a:focus-visible {outline:3px solid #b8f34a;outline-offset:2px}
