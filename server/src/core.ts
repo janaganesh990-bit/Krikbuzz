@@ -13,16 +13,28 @@ type Hooks={
   afterBall?:(ball:any,events:any[])=>void|Promise<void>,
   publishCommitted?:(matchId:string,events:any[])=>void|Promise<void>
 };
+/** Extra simulators are opt-in and bounded to protect free hosting. Demo always runs. */
+export function simulationMatchIds(configured=process.env.SIMULATION_MATCH_IDS):string[]{
+  const ids=[...new Set(['demo',...(configured??'').split(',').map(id=>id.trim()).filter(Boolean)])];
+  if(ids.length>3||ids.some(id=>! /^[a-z0-9][a-z0-9-]{0,31}$/.test(id)))
+    throw new Error('SIMULATION_MATCH_IDS must contain at most three total lowercase match IDs (including demo), 1–32 characters each');
+  return ids;
+}
 const matchResponse=(row:any)=>({...row.state,id:row.id,seq:Number(row.seq),status:'live',state:row.state});
 async function ensureOver(c:PoolClient,matchId:string,innings:number,over:number){
   await c.query('INSERT INTO overs(match_id,innings,"over",status,runs) VALUES($1,$2,$3,\'open\',0) ON CONFLICT DO NOTHING',[matchId,innings,over]);
 }
 export async function createCore(app:Express,server:Server,pool:Pool,hooks:Hooks={}) {
+  const matchIds=simulationMatchIds();
+  const scheduledIds=new Set(matchIds);
+  // Seed missing matches without replacing existing state, sequences or predictions.
   await tx(pool,async c=>{
-    await c.query('INSERT INTO matches(id,seq,state) VALUES($1,0,$2) ON CONFLICT(id) DO NOTHING',['demo',JSON.stringify(initialState())]);
-    const {rows}=await c.query('SELECT state FROM matches WHERE id=$1 FOR UPDATE',['demo']);
-    const state=rows[0].state as State;
-    if(state.predictionOver!==null) await ensureOver(c,'demo',state.predictionInnings,state.predictionOver);
+    for(const matchId of [...matchIds].sort()){
+      await c.query('INSERT INTO matches(id,seq,state) VALUES($1,0,$2) ON CONFLICT(id) DO NOTHING',[matchId,JSON.stringify(initialState())]);
+      const {rows}=await c.query('SELECT state FROM matches WHERE id=$1 FOR UPDATE',[matchId]);
+      const state=rows[0].state as State;
+      if(state.predictionOver!==null) await ensureOver(c,matchId,state.predictionInnings,state.predictionOver);
+    }
   });
   await provisionAdmin(pool);
   setupAuth(app,pool);
@@ -138,10 +150,10 @@ export async function createCore(app:Express,server:Server,pool:Pool,hooks:Hooks
   }
   app.get('/api/health',(_req,res)=>res.json({status:'ok'}));
   app.get('/api/matches',async(_req,res,next)=>{
-    try{const {rows}=await pool.query('SELECT id,seq,state FROM matches ORDER BY id');res.json({matches:rows.map(matchResponse)});}catch(e){next(e);}
+    try{const {rows}=await pool.query('SELECT id,seq,state FROM matches ORDER BY id');res.json({matches:rows.map(row=>({...matchResponse(row),simulationActive:scheduledIds.has(row.id)}))});}catch(e){next(e);}
   });
   app.get('/api/matches/:id',async(req,res,next)=>{
-    try{const {rows}=await pool.query('SELECT id,seq,state FROM matches WHERE id=$1',[req.params.id]); if(!rows[0]){res.status(404).json({error:'Match not found'});return;}res.json({match:matchResponse(rows[0])});}catch(e){next(e);}
+    try{const {rows}=await pool.query('SELECT id,seq,state FROM matches WHERE id=$1',[req.params.id]); if(!rows[0]){res.status(404).json({error:'Match not found'});return;}res.json({match:{...matchResponse(rows[0]),simulationActive:scheduledIds.has(rows[0].id)}});}catch(e){next(e);}
   });
   app.get('/api/matches/:id/scorecard',async(req,res,next)=>{
     try{const {rows}=await pool.query('SELECT seq,state FROM matches WHERE id=$1',[req.params.id]);if(!rows[0]){res.status(404).json({error:'Match not found'});return;}res.json({seq:Number(rows[0].seq),scorecard:rows[0].state});}catch(e){next(e);}
@@ -166,7 +178,15 @@ export async function createCore(app:Express,server:Server,pool:Pool,hooks:Hooks
       if(!running)return;
       if(pending){recordCount('score.tick_skipped');return;}
       pending=true;
-      tickFlight=(async()=>{if(await acquireWriter()&&running)await simulate();})()
+      tickFlight=(async()=>{
+        if(!await acquireWriter()||!running)return;
+        // One leased connection and one ordered commit/publish chain. Always
+        // advance demo first, then optional matches; isolate per-match failures.
+        for(const matchId of matchIds){
+          if(!running||!writer)break;
+          try{await simulate(matchId)}catch(e){recordCount('score.tick_error');console.error('Simulator delivery failed for '+matchId,e);}
+        }
+      })()
         .catch(e=>{recordCount('score.tick_error');console.error('Simulator delivery failed',e);})
         .finally(()=>{pending=false;});
     };
@@ -186,3 +206,4 @@ export async function createCore(app:Express,server:Server,pool:Pool,hooks:Hooks
   }
   return {hub,start,stop,simulate};
 }
+
