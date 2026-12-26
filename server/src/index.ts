@@ -9,6 +9,7 @@ import {createCore} from './core';
 import {createEngagement,migrateEngagement} from './engagement';
 import {createEventBus} from './event-bus';
 import {perfSnapshot,stopPerf} from './performance';
+import {registerAiStatus} from './ai-status';
 
 async function main(){
   if(process.env.NODE_ENV==='production' && (process.env.JWT_SECRET?.length??0)<32) throw new Error('JWT_SECRET must be at least 32 characters in production');
@@ -17,6 +18,7 @@ async function main(){
   app.use((_req,res,next)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','strict-origin-when-cross-origin');res.setHeader('X-Frame-Options','DENY');next();});
   app.use(express.json({limit:'16kb'}));
   await migrateCore(pool); await migrateEngagement(pool);
+  registerAiStatus(app,pool);
   // Public clock endpoint is intentionally minimal, for synchronizing external benchmark clocks.
   app.get('/api/performance/time',(_req,res)=>res.setHeader('Cache-Control','no-store').json({serverTime:Date.now()}));
   if(process.env.PERFORMANCE_METRICS==='true')app.get('/api/performance',(_req,res)=>res.setHeader('Cache-Control','no-store').json(perfSnapshot()));
@@ -36,7 +38,8 @@ async function main(){
   const port=Number(process.env.PORT??3000);
   server.listen(port,'0.0.0.0',()=>{console.log(`Krikbuzz Live ready on port ${port}`); core.start();engagement.startWorker();});
   const perfLog=setInterval(()=>console.log('Performance',JSON.stringify(perfSnapshot())),60000);perfLog.unref();
-  let stopping=false;async function stop(){if(stopping)return;stopping=true;clearInterval(perfLog);engagement.stopWorker();await bus?.stop();await core.stop();server.close();await pool.end();stopPerf();}
+  let stopping=false;async function stop(){if(stopping)return;stopping=true;clearInterval(perfLog);await engagement.stopWorker();await bus?.stop();await core.stop();server.close();await pool.end();stopPerf();}
   process.on('SIGTERM',()=>void stop());process.on('SIGINT',()=>void stop());
 }
 main().catch(error=>{console.error('Startup failed:',error instanceof Error?error.message:'unknown');process.exitCode=1;});
+

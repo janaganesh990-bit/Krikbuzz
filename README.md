@@ -49,3 +49,7 @@ Read [latency instrumentation, distributed local topology, benchmark evidence an
 ## V3 foundation checkpoint
 
 [Scope, AI production diagnosis, test gates and limitations](docs/v3-phase-1.md). Production remains the existing Oregon service; optional simulators are not enabled there.
+
+## V3 AI reliability
+
+[Shared Groq budget, queue recovery, admin diagnostics, and release gates](docs/v3-phase-2.md). All provider calls in production use conservative app-side request caps and a persisted 429 cooldown; deterministic fallback stays available under budget pressure. Do not upgrade the provider or hosting plan.

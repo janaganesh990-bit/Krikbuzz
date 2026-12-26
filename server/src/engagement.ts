@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { answerFromFacts, classifyQuestion, generateCommentaryBatch, hasGroq, moderate, renderCommentary } from './ai.js'
 import { appendOutboxEvents, distributedEvents, tx } from './db.js'
+import { createGroqBudget, GroqBudgetError, migrateGroqBudget } from './groq-budget.js'
 import { recordCount,recordTiming } from './performance.js'
 
 export type Bucket='0-5'|'6-10'|'11+'
@@ -22,6 +23,7 @@ type Options={pool:Pool,app:Application,requireAuth:RequestHandler,broadcast:(ma
 class APIError extends Error { constructor(readonly status:number,message:string){super(message)} }
 export async function migrateEngagement(pool:Pool){
   await pool.query(await readFile(new URL('./engagement.sql',import.meta.url),'utf8'))
+  await migrateGroqBudget(pool)
 }
 const route=(fn:(req:Request,res:Response)=>Promise<unknown>):RequestHandler=>async(req,res,next)=>{
   try{await fn(req,res)}catch(e){if(e instanceof APIError)res.status(e.status).json({error:e.message});else next(e)}
@@ -48,6 +50,7 @@ async function getOpenOver(db:Queryable,matchId:string){
   return r.rows[0]?{innings:Number(r.rows[0].innings),over:Number(r.rows[0].over)}:null
 }
 export function createEngagement({pool,app,requireAuth,broadcast,publishCommitted}:Options){
+  const groqBudget=createGroqBudget(pool)
   async function publish(id:string,events:any[]){
     if(!events.length)return
     try{
@@ -124,7 +127,10 @@ export function createEngagement({pool,app,requireAuth,broadcast,publishCommitte
     })
     if(!attempt){res.setHeader('Retry-After','10');throw new APIError(429,'Rate limit: five messages per ten seconds')}
     let decision
-    try{decision=await moderate(text)}catch{throw new APIError(503,'AI moderation is temporarily unavailable. Please try again later.')}
+    try{decision=await moderate(text,groqBudget)}catch(e){
+      if(e instanceof GroqBudgetError)res.setHeader('Retry-After',String(Math.max(1,Math.ceil(e.retryAfterMs/1000))))
+      throw new APIError(503,'AI moderation is temporarily unavailable. Please try again later.')
+    }
     if(decision.decision==='block')throw new APIError(422,'Message was blocked by moderation')
     const insertSql=`INSERT INTO chat_messages(id,user_id,match_id,text,moderation_source) VALUES($1,$2,$3,$4,$5)
       RETURNING id,user_id,text,created_at`
@@ -141,7 +147,7 @@ export function createEngagement({pool,app,requireAuth,broadcast,publishCommitte
     const id=match(req),question=req.body?.question
     if(typeof question!=='string'||!question.trim()||question.length>500)throw new APIError(400,'Question must contain 1–500 characters')
     await exists(pool,id)
-    const classification=await classifyQuestion(question.trim())
+    const classification=await classifyQuestion(question.trim(),groqBudget)
     // Snapshot state then bound historic queries to its seq (read committed snapshots cannot see later data).
     const result=await tx(pool,async c=>{
       await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -203,71 +209,166 @@ export function createEngagement({pool,app,requireAuth,broadcast,publishCommitte
     try{await task}finally{if(leaderboardChains.get(id)===task)leaderboardChains.delete(id)}
   }
 
-  let timer:ReturnType<typeof setInterval>|undefined,working=false
-  const maxBatch=Math.min(20,Math.max(1,Number(process.env.COMMENTARY_BATCH_SIZE)||6))
-  async function processJobs(){
-    if(working||!hasGroq())return
-    working=true
+  // A queue slot is for potential enrichment, never for authoritative score
+  // delivery. Every ball is durably persisted + broadcast with deterministic
+  // commentary first; a closed budget or failed provider can only leave that
+  // commentary intact. Terminal fallback jobs remain auditable in PostgreSQL.
+  const bounded=(name:string,def:number,lo:number,hi:number)=>{
+    const raw=process.env[name], n=Number(raw)
+    return raw?.trim()&&Number.isFinite(n)?Math.max(lo,Math.min(hi,Math.floor(n))):def
+  }
+  const maxBatch=bounded('COMMENTARY_BATCH_SIZE',12,1,20)
+  const maxAgeSeconds=bounded('COMMENTARY_MAX_AGE_SECONDS',180,1,900)
+  const maxAttempts=bounded('COMMENTARY_MAX_ATTEMPTS',3,1,5)
+  // Global cap on the newest eligible jobs after each housekeeping sweep.
+  // Do not evict active leases. Scoring keeps its single insert round trip.
+  const queueLimit=bounded('COMMENTARY_QUEUE_LIMIT',48,1,120)
+  const cadence=bounded('COMMENTARY_BATCH_INTERVAL_MS',8000,1000,60000)
+  let timer:ReturnType<typeof setInterval>|undefined,flight:Promise<void>|undefined
+
+  async function sweepQueue(enabled:boolean){
+    // Freshness ranking excludes finished jobs and live leases. A migration
+    // backlog is closed incrementally (500 at a time), never bulk deleted.
+    // Lock the chosen rows and recheck eligibility to avoid superseding a
+    // different worker's claim. Even with a huge backlog, claims below are
+    // age-limited and newest-first, so old jobs cannot starve new deliveries.
+    const result=await pool.query(`
+      WITH ranked AS (
+        SELECT match_id,seq,attempts,created_at,
+          row_number() OVER (ORDER BY created_at DESC,seq DESC,match_id) AS newest_rank
+        FROM ai_jobs
+        WHERE status='pending' OR (status='running' AND lease_until<=clock_timestamp())
+      ), discarded AS (
+        SELECT match_id,seq,CASE
+          WHEN NOT $1::boolean THEN 'provider_disabled'
+          WHEN created_at <= clock_timestamp()-($2::int*interval '1 second') THEN 'stale'
+          WHEN attempts >= $3::int THEN 'attempts_exhausted'
+          ELSE 'superseded' END AS reason
+        FROM ranked WHERE NOT $1::boolean
+          OR created_at <= clock_timestamp()-($2::int*interval '1 second')
+          OR attempts >= $3::int OR newest_rank > $4::int
+        ORDER BY created_at,seq,match_id LIMIT 500
+      ), locked AS (
+        SELECT j.match_id,j.seq,d.reason FROM ai_jobs j JOIN discarded d USING(match_id,seq)
+        WHERE j.status='pending' OR (j.status='running' AND j.lease_until<=clock_timestamp())
+        FOR UPDATE OF j SKIP LOCKED
+      )
+      UPDATE ai_jobs j SET status='fallback',fallback_reason=l.reason,
+        lease_until=NULL,claim_token=NULL,updated_at=clock_timestamp()
+      FROM locked l WHERE j.match_id=l.match_id AND j.seq=l.seq
+      RETURNING j.fallback_reason
+    `,[enabled,maxAgeSeconds,maxAttempts,queueLimit])
+    for(const row of result.rows)recordCount('commentary.fallback.'+row.fallback_reason)
+  }
+  async function processJobCycle(){
     try{
+      const enabled=hasGroq()
+      await sweepQueue(enabled)
+      if(!enabled)return
+      const availability=await groqBudget.availability('commentary')
+      if(!availability.allowed){recordCount('commentary.budget_deferred');return}
+
+      // Claim one match per provider request, newest first. The budget is
+      // still atomically reserved by the actual provider fetch (availability
+      // above is only an advisory optimization). A fresh token fences stale
+      // completion even when we refund a claim that never reached the API.
+      const claimToken=randomUUID()
       const jobs=await tx(pool,async c=>{
         const r=await c.query(`
-          WITH chosen AS (
-            SELECT match_id,seq FROM ai_jobs WHERE
-              (status='pending' AND next_attempt_at<=clock_timestamp()) OR (status='running' AND lease_until<=clock_timestamp())
-            ORDER BY seq LIMIT $1 FOR UPDATE SKIP LOCKED
+          WITH selected_match AS (
+            SELECT match_id FROM ai_jobs
+            WHERE ((status='pending' AND next_attempt_at<=clock_timestamp())
+                OR (status='running' AND lease_until<=clock_timestamp()))
+                AND attempts<$2 AND created_at>clock_timestamp()-($3::int*interval '1 second')
+            ORDER BY created_at DESC,seq DESC,match_id LIMIT 1
+          ), chosen AS (
+            SELECT j.match_id,j.seq FROM ai_jobs j JOIN selected_match m USING(match_id)
+            WHERE ((j.status='pending' AND j.next_attempt_at<=clock_timestamp())
+                OR (j.status='running' AND j.lease_until<=clock_timestamp()))
+                AND j.attempts<$2 AND j.created_at>clock_timestamp()-($3::int*interval '1 second')
+            ORDER BY j.created_at DESC,j.seq DESC
+            LIMIT $1 FOR UPDATE OF j SKIP LOCKED
           )
-          UPDATE ai_jobs j SET status='running',attempts=j.attempts+1,lease_until=clock_timestamp()+interval '45 seconds',updated_at=clock_timestamp()
+          UPDATE ai_jobs j SET status='running',attempts=j.attempts+1,
+            lease_until=clock_timestamp()+interval '45 seconds',claim_token=$4,updated_at=clock_timestamp()
           FROM chosen c WHERE j.match_id=c.match_id AND j.seq=c.seq
           RETURNING j.match_id,j.seq,j.attempts
-        `,[maxBatch])
+        `,[Math.min(maxBatch,queueLimit),maxAttempts,maxAgeSeconds,claimToken])
         return r.rows
       })
       if(!jobs.length)return
-      for(const matchId of new Set(jobs.map(j=>String(j.match_id)))){
-        const group=jobs.filter(j=>j.match_id===matchId)
-        try{
-          const found=await pool.query('SELECT seq,payload FROM balls WHERE match_id=$1 AND seq=ANY($2::bigint[]) ORDER BY seq',[matchId,group.map(j=>j.seq)])
-          const balls=found.rows.map((r:any)=>({...r.payload,seq:Number(r.seq)}))
-          if(balls.length!==group.length)throw new Error('Missing ball payload')
-          const result=await generateCommentaryBatch(balls)
-          const emitted=await tx(pool,async c=>{
-            const out:any[]=[]
-            for(const job of group){
-              const seq=Number(job.seq),commentary=result.get(seq)
-              if(!commentary)throw new Error('Missing generated commentary')
-              // Lease generation guard: stale workers cannot overwrite a completed or newer claim.
-              const done=await c.query(`WITH leased AS (
-                UPDATE ai_jobs SET status='done',lease_until=NULL,last_error=NULL,updated_at=clock_timestamp()
-                WHERE match_id=$1 AND seq=$2 AND attempts=$3 AND status='running' RETURNING match_id,seq
-              ) UPDATE balls b SET payload=b.payload||jsonb_build_object('commentary',$4::text,'commentarySource','groq')
-                FROM leased l WHERE b.match_id=l.match_id AND b.seq=l.seq`,[matchId,seq,job.attempts,commentary])
-              if(!done.rowCount)continue
-              out.push({type:'commentary',seq,matchId,commentary,commentarySource:'groq'})
-            }
-            await appendOutboxEvents(c,matchId,out)
-            return out
-          })
-          await publish(matchId,emitted)
-        }catch(err){
-          // Back off on provider failure; the correct fallback line remains in the ball feed.
-          const message=err instanceof Error?err.message:'AI provider failed'
-          for(const job of group){
-            const wait=Math.min(900,30*2**Math.min(Number(job.attempts)-1,5))
-            await pool.query(`UPDATE ai_jobs SET status='pending',lease_until=NULL,last_error=$4,next_attempt_at=clock_timestamp()+($5::int*interval '1 second'),updated_at=clock_timestamp()
-               WHERE match_id=$1 AND seq=$2 AND attempts=$3 AND status='running'`,[matchId,job.seq,job.attempts,message.slice(0,200),wait])
+      const matchId=String(jobs[0].match_id)
+      try{
+        const found=await pool.query('SELECT seq,payload FROM balls WHERE match_id=$1 AND seq=ANY($2::bigint[]) ORDER BY seq',[matchId,jobs.map(j=>j.seq)])
+        const balls=found.rows.map((r:any)=>({...r.payload,seq:Number(r.seq)}))
+        if(balls.length!==jobs.length)throw new Error('Missing ball payload')
+        const result=await generateCommentaryBatch(balls,groqBudget)
+        // Lease token and status fence an expired/reclaimed job. Never replace
+        // a line with a fabricated provider success; only validated output can
+        // be marked 'groq', committed together with its commentary outbox.
+        const emitted=await tx(pool,async c=>{
+          const out:any[]=[]
+          for(const job of jobs){
+            const seq=Number(job.seq),commentary=result.get(seq)
+            if(!commentary)throw new Error('Missing generated commentary')
+            const done=await c.query(`WITH leased AS (
+              UPDATE ai_jobs SET status='done',lease_until=NULL,claim_token=NULL,last_error=NULL,
+                fallback_reason=NULL,updated_at=clock_timestamp()
+              WHERE match_id=$1 AND seq=$2 AND claim_token=$3 AND status='running' RETURNING match_id,seq
+            ) UPDATE balls b SET payload=b.payload||jsonb_build_object('commentary',$4::text,'commentarySource','groq')
+              FROM leased l WHERE b.match_id=l.match_id AND b.seq=l.seq`,[matchId,seq,claimToken,commentary])
+            if(!done.rowCount)continue
+            out.push({type:'commentary',seq,matchId,commentary,commentarySource:'groq'})
           }
+          await appendOutboxEvents(c,matchId,out)
+          return out
+        })
+        for(const _event of emitted)recordCount('commentary.groq')
+        await publish(matchId,emitted)
+      }catch(err){
+        // A shared-budget denial without an upstream attempt is not a failed
+        // provider call. Refund that attempt, but retain the independent lease
+        // token guard. Upstream 429s and other actual failures remain counted.
+        const budgetError=err instanceof GroqBudgetError?err:null
+        const refund=budgetError!==null&&!budgetError.attempted
+        const disabled=budgetError?.reason==='disabled'
+        for(const job of jobs){
+          const attempts=Number(job.attempts)-(refund?1:0)
+          const exhausted=attempts>=maxAttempts
+          const wait=Math.max(30*2**Math.min(Math.max(0,attempts-1),5),Math.ceil((budgetError?.retryAfterMs??0)/1000))
+          // Store only bounded machine-generated reasons, never response bodies,
+          // request contents, credentials, or arbitrary provider error messages.
+          const reason=disabled?'provider_disabled':exhausted?'attempts_exhausted':null
+          const errorLabel=budgetError?.reason??'provider_failed'
+          const updated=await pool.query(`UPDATE ai_jobs SET status=$4,attempts=$5,
+            lease_until=NULL,claim_token=NULL,last_error=$6,
+            next_attempt_at=clock_timestamp()+($7::int*interval '1 second'),
+            updated_at=clock_timestamp(),fallback_reason=$8
+            WHERE match_id=$1 AND seq=$2 AND claim_token=$3 AND status='running'`,
+          [matchId,job.seq,claimToken,reason?'fallback':'pending',attempts,errorLabel,Math.max(1,Math.min(86400,wait)),reason])
+          if(updated.rowCount)recordCount(reason?'commentary.fallback.'+reason:'commentary.retry')
         }
       }
-    }catch(error){console.warn('Commentary worker failed:',error instanceof Error?error.message:'unknown')}
-    finally{working=false}
+    }catch(error){
+      recordCount('commentary.worker_error')
+      console.warn('Commentary worker cycle failed')
+    }
+  }
+  async function processJobs(){
+    if(flight)return flight
+    flight=processJobCycle().finally(()=>{flight=undefined})
+    return flight
   }
   function startWorker(){
-    if(timer||!hasGroq())return
-    const cadence=Math.max(1000,Number(process.env.COMMENTARY_BATCH_INTERVAL_MS)||8000)
+    if(timer)return
     timer=setInterval(()=>void processJobs(),cadence);timer.unref()
     void processJobs()
   }
-  function stopWorker(){if(timer){clearInterval(timer);timer=undefined}}
+  async function stopWorker(){
+    if(timer){clearInterval(timer);timer=undefined}
+    await flight
+  }
   return {onBall,afterBall,startWorker,stopWorker,processJobs}
 }
 export {renderCommentary}
+
