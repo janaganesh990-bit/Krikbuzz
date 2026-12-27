@@ -148,6 +148,12 @@ try{
   check(unsafe.status===503&&abuse.status===422,'provider moderation unavailable fails closed; obvious abuse remains blocked');
   check(calls.length===2,'cooldown-safe Ask and moderation never call provider');
   check((await api.get('/api/matches/demo/chat')).body.messages.length===0,'unmoderated message not persisted');
+  const preset=await api.post('/api/matches/demo/chat').set('Authorization',auth).send({text:'Great shot!'});
+  check(preset.status===201&&preset.body.message.text==='Great shot!','exact pre-approved reaction works when AI is unavailable');
+  check((await pool.query("SELECT moderation_source FROM chat_messages WHERE id=$1",[preset.body.message.id])).rows[0].moderation_source==='preset','reaction explicitly recorded as preset not AI');
+  const altered=await api.post('/api/matches/demo/chat').set('Authorization',auth).send({text:'Great shot! extra unmoderated text'});
+  check(altered.status===503,'adding arbitrary text cannot bypass AI moderation');
+  check((await api.get('/api/matches/demo/chat')).body.messages.length===1&&calls.length===2,'only fixed reaction persisted without provider calls');
   // Recover from provider outage without waiting 120 seconds in CI.
   await resetBudget();failure=null;
   await pool.query("UPDATE ai_jobs SET next_attempt_at=clock_timestamp()-interval '1 second' WHERE status='pending'");
@@ -161,6 +167,16 @@ try{
   const last=await ballRows();
   check(last.length===22&&last.every((r,i)=>r.seq===i+1),'continued scoring persists all 22 balls across AI failures');
   check(JSON.stringify(last.slice(0,-1).map(b=>[b.seq,b.payload.runs,b.payload.legalBalls]))===JSON.stringify(numbersBefore),'commentary never changes scoring facts');
+  await resetBudget();
+  process.env.GROQ_API_KEY='test-fixture-not-real';
+  await core.simulate('demo',dot);
+  process.env.NODE_ENV='production';
+  let viewers=false;
+  const audienceWorker=createEngagement({pool,app:express(),requireAuth:requireAuth(pool),broadcast:()=>{},hasAudience:()=>viewers});
+  await audienceWorker.processJobs();
+  check(calls.length===3,'idle single-server production does not spend Groq budget on commentary');
+  viewers=true;await audienceWorker.processJobs();
+  check(calls.length===4&&(await ballRows()).at(-1)?.payload.commentarySource==='groq','connected audience triggers actual provider enrichment');
   console.log(JSON.stringify({checks,provider:'mocked (no requests)',database:'PostgreSQL',queue:'bounded, fresh-first',budget:'persisted, shared, interactive reserved'},null,2));
 }finally{
   globalThis.fetch=originalFetch;

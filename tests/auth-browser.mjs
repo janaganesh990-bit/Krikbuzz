@@ -26,7 +26,8 @@ try{
  await new Promise((r,j)=>{ws.once('open',r);ws.once('error',j)});
  ws.on('message',raw=>{const m=JSON.parse(raw.toString());if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);const p=pending.get(m.id);if(p){clearTimeout(p.timer);pending.delete(m.id);m.error?p.reject(Error(m.error.message)):p.resolve(m.result)}});
  await call('Runtime.enable');await call('Page.enable');
- await call('Page.navigate',{url:new URL('/?view=auth&mode=signup&match=demo',base).href});
+ await call('Page.navigate',{url:base.href});
+ await click('Create account');
  await check(()=>ev("document.querySelector('h1')?.textContent==='Join Krikbuzz Live'"),'signup page');
  await fill('input[autocomplete=name]','Submission QA Fan');await fill('input[type=email]',email);await fill('input[type=password]',password);
  await click('Create fan account');
@@ -41,6 +42,18 @@ try{
  await fill('input[type=password]',password);await click('Sign in');
  await check(()=>ev("new URLSearchParams(location.search).get('view')==='match'&&!!JSON.parse(sessionStorage.getItem('krikbuzz_session')||'null')?.token"),'existing fan login succeeds');
  await call('Page.reload');await check(()=>ev("document.body.textContent.includes('Submission QA Fan')"),'session retained on reload');
+ // Provider is intentionally disabled in this local release test.
+ if(process.env.TEST_EXPECT_GROQ_DISABLED==='true'){
+   await click('Chat');
+   await fill('input#expanded-chat','Testing arbitrary text when the provider is unavailable');
+   await click('Send');
+   await check(()=>ev("document.body.textContent.includes('AI moderation is temporarily unavailable')"),'moderation outage explained');
+   await click('Great shot!');
+   await check(()=>ev("[...document.querySelectorAll('.chat-message')].some(m=>m.textContent.includes('Great shot!'))"),'pre-approved reaction delivered during outage');
+ }
+ await ev("sessionStorage.setItem('krikbuzz_session',JSON.stringify({token:'invalid-test-token',user:{id:'invalid',email:'invalid@example.test',name:'Invalid QA',role:'fan'}}))");
+ await call('Page.reload');
+ await check(()=>ev("!sessionStorage.getItem('krikbuzz_session')&&[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Sign in')"),'expired or invalid session is revoked');
  assert.deepEqual(errors,[],'browser exceptions');
  console.log(JSON.stringify({passed:checks.length,checks,browserExceptions:errors.length,account:email,origin:base.origin}));
 }finally{ws?.close();chrome.kill();await pause(300);await rm(profile,{recursive:true,force:true}).catch(()=>{})}

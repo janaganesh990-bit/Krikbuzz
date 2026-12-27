@@ -4,9 +4,10 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { answerFromFacts, classifyQuestion, generateCommentaryBatch, hasGroq, moderate, renderCommentary } from './ai.js'
 import { appendOutboxEvents, distributedEvents, tx } from './db.js'
-import { createGroqBudget, GroqBudgetError, migrateGroqBudget } from './groq-budget.js'
+import { audienceCommentaryEnabled, createGroqBudget, GroqBudgetError, migrateGroqBudget } from './groq-budget.js'
 import { answerEvidence } from './evidence.js'
 import { recordCount,recordTiming } from './performance.js'
+import { isChatPreset } from '../../shared/chat-presets.js'
 
 export type Bucket='0-5'|'6-10'|'11+'
 const buckets:Bucket[]=['0-5','6-10','11+']
@@ -20,7 +21,7 @@ const userOf=(req:Request)=>(req as Request & {user:User}).user
 type Queryable=Pick<Pool,'query'>|Pick<PoolClient,'query'>
 type Context={matchId:string,innings:number,over:number,ball:any,overComplete:boolean,inningsComplete:boolean,overRuns:number,voidOver:boolean}
 type Options={pool:Pool,app:Application,requireAuth:RequestHandler,broadcast:(matchId:string,event:any)=>void,
-  publishCommitted?:(matchId:string,events:any[])=>void|Promise<void>}
+  publishCommitted?:(matchId:string,events:any[])=>void|Promise<void>; hasAudience?:()=>boolean}
 class APIError extends Error { constructor(readonly status:number,message:string){super(message)} }
 export async function migrateEngagement(pool:Pool){
   await pool.query(await readFile(new URL('./engagement.sql',import.meta.url),'utf8'))
@@ -50,7 +51,7 @@ async function getOpenOver(db:Queryable,matchId:string){
   const r=await db.query('SELECT innings,"over" FROM overs WHERE match_id=$1 AND status=\'open\' ORDER BY innings,"over" LIMIT 1',[matchId])
   return r.rows[0]?{innings:Number(r.rows[0].innings),over:Number(r.rows[0].over)}:null
 }
-export function createEngagement({pool,app,requireAuth,broadcast,publishCommitted}:Options){
+export function createEngagement({pool,app,requireAuth,broadcast,publishCommitted,hasAudience}:Options){
   const groqBudget=createGroqBudget(pool)
   async function publish(id:string,events:any[]){
     if(!events.length)return
@@ -129,8 +130,13 @@ export function createEngagement({pool,app,requireAuth,broadcast,publishCommitte
     if(!attempt){res.setHeader('Retry-After','10');throw new APIError(429,'Rate limit: five messages per ten seconds')}
     let decision
     try{decision=await moderate(text,groqBudget)}catch(e){
-      if(e instanceof GroqBudgetError)res.setHeader('Retry-After',String(Math.max(1,Math.ceil(e.retryAfterMs/1000))))
-      throw new APIError(503,'AI moderation is temporarily unavailable. Please try again later.')
+      if(isChatPreset(text)){
+        decision={decision:'allow' as const,reason:'Fixed pre-approved reaction',source:'preset'}
+        recordCount('chat.preset_fallback')
+      }else{
+        if(e instanceof GroqBudgetError)res.setHeader('Retry-After',String(Math.max(1,Math.ceil(e.retryAfterMs/1000))))
+        throw new APIError(503,'AI moderation is temporarily unavailable. Try a quick reaction or retry later.')
+      }
     }
     if(decision.decision==='block')throw new APIError(422,'Message was blocked by moderation')
     const insertSql=`INSERT INTO chat_messages(id,user_id,match_id,text,moderation_source) VALUES($1,$2,$3,$4,$5)
@@ -266,6 +272,7 @@ export function createEngagement({pool,app,requireAuth,broadcast,publishCommitte
       const enabled=hasGroq()
       await sweepQueue(enabled)
       if(!enabled)return
+      if(audienceCommentaryEnabled()&&hasAudience&&!hasAudience()){recordCount('commentary.no_audience');return}
       const availability=await groqBudget.availability('commentary')
       if(!availability.allowed){recordCount('commentary.budget_deferred');return}
 

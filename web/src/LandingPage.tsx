@@ -17,7 +17,7 @@ interface LandingPageProps {
 
 const features = [
   {Icon:Activity, title:'Ball by ball', description:'Follow each delivery, live scores and automatic reconnect replay.'},
-  {Icon:ChartNoAxesCombined, title:'Match analytics', description:'Explore scoring trends, partnerships and match insights.'},
+  {Icon:ChartNoAxesCombined, title:'Full scorecard', description:'Follow batting, bowling and innings totals.'},
   {Icon:Target, title:'Predict the next over', description:'Compete on the fan leaderboard with virtual points.'},
   {Icon:Sparkles, title:'Ask the match', description:'Get grounded answers from recorded match statistics.'},
   {Icon:MessageCircle, title:'Fan chat', description:'Join the moderated conversation with fellow cricket fans.'},
@@ -51,15 +51,15 @@ export function LandingPage({matches,loadingMatches,listError,onRetry,isSignedIn
     <header className="landing-nav-wrap"><div className="landing-container landing-nav">
       <LandingBrand onClick={()=>window.scrollTo({top:0,behavior:'auto'})}/>
       <nav className="landing-links" aria-label="Landing navigation"><a href="#live-matches" className="landing-link">Matches</a><a href="#features" className="landing-link">Features</a><a href="#about" className="landing-link">About</a></nav>
-      <div className="landing-nav-actions">{!isSignedIn?<button type="button" className="landing-btn landing-btn-ghost" onClick={onSignIn}>Sign in</button>:<span className="landing-user-chip">{userName||'Fan'}</span>}<button type="button" className="landing-btn landing-btn-primary" onClick={isSignedIn?()=>onExploreMatches():onGetStarted}>{isSignedIn?'Match Centre':'Get Started'}</button></div>
+      <div className="landing-nav-actions">{!isSignedIn?<button type="button" className="landing-btn landing-btn-ghost" onClick={onSignIn}>Sign in</button>:<span className="landing-user-chip">{userName||'Fan'}</span>}<button type="button" className="landing-btn landing-btn-primary" onClick={isSignedIn?()=>onExploreMatches():onGetStarted}>{isSignedIn?'Match Centre':'Create account'}</button></div>
     </div></header>
     <main id="top" className="landing-main">
       <section className="landing-hero"><div className="landing-container landing-hero-grid">
         <div className="landing-hero-copy">
-          <div className="landing-kicker"><span className="landing-live-dot" aria-hidden="true"/><span>STADIUM 360 · CRICKET MATCH CENTRE</span></div>
+          <div className="landing-kicker"><span className="landing-live-dot" aria-hidden="true"/><span>SIMULATED T20 · LIVE MATCH CENTRE</span></div>
           <h1 className="landing-headline"><span className="landing-hero-line line-1">EVERY BALL.</span><span className="landing-hero-line line-2">EVERY MOMENT.</span><span className="landing-hero-line line-3 landing-headline-accent">EVERY RUN.</span></h1>
-          <p className="landing-hero-desc">Experience cricket beyond the scoreboard. Follow simulated live matches, explore ball-by-ball action and discover AI-assisted match insights.</p>
-          <div className="landing-hero-ctas"><button type="button" className="landing-btn landing-btn-primary landing-btn-lg" onClick={()=>onExploreMatches()}><span>{isSignedIn?'Open Match Centre':'Explore as Guest'}</span><ArrowRight size={18} aria-hidden="true"/></button>{!isSignedIn&&<button type="button" className="landing-btn landing-btn-outline landing-btn-lg" onClick={onSignIn}>Sign In</button>}</div>
+          <p className="landing-hero-desc">Follow every ball, predict the next over and chat with fans. Ask questions about the match and get answers from recorded scores.</p>
+          <div className="landing-hero-ctas"><button type="button" className="landing-btn landing-btn-primary landing-btn-lg" onClick={()=>onExploreMatches()}><span>{isSignedIn?'Open Match Centre':'Watch live as guest'}</span><ArrowRight size={18} aria-hidden="true"/></button>{!isSignedIn&&<button type="button" className="landing-btn landing-btn-outline landing-btn-lg" onClick={onSignIn}>Sign In</button>}</div>
         </div>
         <div className="landing-hero-visual"><MatchPreview match={preview} loading={loadingMatches} onOpen={()=>onExploreMatches(preview?.id)}/></div>
       </div></section>

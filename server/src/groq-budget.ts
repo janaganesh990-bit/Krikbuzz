@@ -36,6 +36,11 @@ function lower(name:string,cap:number):number{
   const parsed=Number(raw)
   return Number.isSafeInteger(parsed)?Math.min(cap,parsed):0
 }
+// Single-instance production spends commentary quota when fans are watching.
+// Distributed gateways retain conservative pacing without cross-instance presence.
+export function audienceCommentaryEnabled():boolean {
+  return process.env.EVENT_BUS!=='redis' && process.env.NODE_ENV==='production';
+}
 export function groqBudgetLimits():GroqBudgetLimits{
   const perMinute=lower('GROQ_REQUESTS_PER_MINUTE',6),perDay=lower('GROQ_REQUESTS_PER_DAY',80)
   const commentaryPerDay=lower('GROQ_COMMENTARY_REQUESTS_PER_DAY',Math.min(40,Math.max(0,perDay-1)))
@@ -43,7 +48,7 @@ export function groqBudgetLimits():GroqBudgetLimits{
   // not burn the allocation in minutes. Lower pacing is explicitly configurable
   // (including zero for isolated tests) but rolling request caps still apply.
   const pacing=process.env.GROQ_COMMENTARY_MIN_INTERVAL_MS
-  const defaultPace=commentaryPerDay?Math.ceil(DAY/commentaryPerDay):DAY
+  const defaultPace=commentaryPerDay?(audienceCommentaryEnabled()?30_000:Math.ceil(DAY/commentaryPerDay)):DAY
   const parsed=pacing!==undefined&&/^\d+$/.test(pacing)?Number(pacing):NaN
   return {
     perMinute,perDay,

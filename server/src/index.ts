@@ -34,7 +34,7 @@ async function main(){
   let bus:Awaited<ReturnType<typeof createEventBus>>=null;
   const distributed=process.env.EVENT_BUS==='redis';
   const publishCommitted=distributed?()=>bus?.wake():undefined;
-  const engagement=await createEngagement({pool,app,requireAuth:requireAuth(pool),broadcast:(matchId:string,event:unknown)=>core.hub.broadcast(matchId,event),publishCommitted});
+  const engagement=await createEngagement({pool,app,requireAuth:requireAuth(pool),broadcast:(matchId:string,event:unknown)=>core.hub.broadcast(matchId,event),publishCommitted,hasAudience:()=>Boolean(core?.hub.connectionCount())});
   core=await createCore(app,server,pool,{onBall:engagement.onBall,afterBall:engagement.afterBall,publishCommitted});
   bus=await createEventBus(pool,core.hub);
   app.use('/api',(_req,res)=>res.status(404).json({error:'Endpoint not found'}));
