@@ -1,7 +1,7 @@
 import React, {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {Activity, ListOrdered, Target, MessageCircle, Sparkles, ArrowRight, Trophy, Radio, ChevronRight, ChartNoAxesCombined, ArrowLeft, Eye, EyeOff} from 'lucide-react';
-import {api,humanError} from './api';
+import {api,ApiError,humanError} from './api';
 import {AiStatusPanel} from './AiStatusPanel';
 import {useLive, type EngagementEvent} from './useLive';
 import type {Session, Ball, InningsState, Bucket, Prediction, Leader, Chat, Answer, OpenOver, Match} from './types';
@@ -310,8 +310,8 @@ function AuthPage({mode,setMode,onBack,onHome,onSession}:{mode:AuthMode;setMode:
   async function submit(e:React.FormEvent){
     e.preventDefault();if(active.current)return;
     const ctrl=new AbortController();active.current=ctrl;setBusy(true);setError('');
-    try{const s=await api<Session>('/api/auth/'+mode,undefined,signup?{name,email,password}:{email,password},ctrl.signal);if(!ctrl.signal.aborted)onSession(s)}
-    catch(e){if(!ctrl.signal.aborted)setError(humanError(e))}
+    try{const s=await api<Session>('/api/auth/'+mode,undefined,signup?{name,email,password}:{email,password},ctrl.signal);if(!s?.token||!s.user?.id||!s.user?.email||!s.user?.name)throw new Error('Invalid sign-in response. Check that the backend is running.');if(!ctrl.signal.aborted)onSession(s)}
+    catch(e){if(!ctrl.signal.aborted)setError(e instanceof ApiError&&e.status===401?'Invalid email or password.':humanError(e))}
     finally{active.current=null;if(!ctrl.signal.aborted)setBusy(false)}
   }
   return <div className="landing-shell auth-shell"><header className="landing-nav-wrap"><div className="landing-container landing-nav"><LandingBrand onClick={onHome}/></div></header><main className="landing-container auth-view">

@@ -7,8 +7,11 @@ export async function api<T>(path: string, token?: string, body?: unknown, signa
     headers: {'Accept':'application/json', ...(body !== undefined ? {'Content-Type':'application/json'} : {}), ...(token ? {'Authorization': 'Bearer ' + token} : {})},
     ...(body !== undefined ? {body: JSON.stringify(body)} : {}), signal
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, typeof data.error === 'string' ? data.error : typeof data.message === 'string' ? data.message : 'Request failed (' + res.status + ')');
+  const data = await res.json().catch(() => null);
+  if (res.ok && (data === null || typeof data !== 'object')) {
+    throw new ApiError(502, 'The API returned an invalid response. Check that the backend is running.');
+  }
+  if (!res.ok) throw new ApiError(res.status, typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : 'Request failed (' + res.status + ')');
   return data as T;
 }
 export function humanError(error: unknown) {
