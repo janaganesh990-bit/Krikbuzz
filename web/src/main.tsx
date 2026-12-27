@@ -2,6 +2,7 @@ import React, {memo, useCallback, useEffect, useMemo, useRef, useState} from 're
 import {createRoot} from 'react-dom/client';
 import {Activity, ListOrdered, Target, MessageCircle, Sparkles, ArrowRight, Trophy, Radio, ChevronRight, ChartNoAxesCombined, ArrowLeft, Eye, EyeOff} from 'lucide-react';
 import {api,ApiError,humanError} from './api';
+import {CHAT_PRESETS} from '../../shared/chat-presets';
 import {AiStatusPanel} from './AiStatusPanel';
 import {useLive, type EngagementEvent} from './useLive';
 import type {Session, Ball, InningsState, Bucket, Prediction, Leader, Chat, Answer, OpenOver, Match} from './types';
@@ -16,7 +17,11 @@ function matchPath(matchId:string) {return '/api/matches/'+encodeURIComponent(ma
 const BUCKETS:Bucket[]=['0-5','6-10','11+'];
 type Tab='live'|'scorecard'|'analytics'|'predict'|'chat';
 const INITIAL_TAB:Tab='live';
-function readSession():Session|null {try{const s=sessionStorage.getItem('krikbuzz_session');return s?JSON.parse(s):null}catch{return null}}
+function validSession(s:unknown):s is Session {
+  const v=s as Partial<Session>|null;
+  return !!v&&typeof v.token==='string'&&v.token.length>0&&typeof v.user?.id==='string'&&typeof v.user.email==='string'&&typeof v.user.name==='string'&&['fan','admin'].includes(v.user.role);
+}
+function readSession():Session|null {try{const v=JSON.parse(sessionStorage.getItem('krikbuzz_session')||'null');if(validSession(v))return v;sessionStorage.removeItem('krikbuzz_session');return null}catch{return null}}
 function formatNumber(n:number|undefined,decimals=2) {return Number.isFinite(Number(n))?Number(n).toFixed(decimals):'—'}
 function ballMark(b:Ball) {
   if(b.wicket)return 'W';
@@ -42,6 +47,13 @@ function App() {
   const saveSession=useCallback((s:Session|null)=>{
     setSession(s);try{if(s)sessionStorage.setItem('krikbuzz_session',JSON.stringify(s));else sessionStorage.removeItem('krikbuzz_session')}catch{/* session remains available in memory */}
   },[]);
+  // Check the saved session after reload; only revoke it on an authoritative 401.
+  // Keep offline sessions intact during intermittent connectivity.
+  useEffect(()=>{if(!session?.token)return;const controller=new AbortController();
+    api<{user:Session['user']}>('/api/auth/me',session.token,undefined,controller.signal).catch(e=>{
+      if(!controller.signal.aborted&&e instanceof ApiError&&e.status===401)saveSession(null)
+    });return()=>controller.abort()
+  },[session?.token,saveSession]);
   const goLanding=useCallback(()=>navigate({view:'landing'}),[navigate]);
   const goMatch=useCallback((id=DEFAULT_MATCH)=>navigate({view:'match',matchId:id}),[navigate]);
   const matchId=route.view==='landing'?DEFAULT_MATCH:route.matchId;
@@ -287,14 +299,15 @@ const Leaderboard=memo(function Leaderboard({leaders,loading,error,user,onRetry}
   </section>
 });
 const ChatPanel=memo(function ChatPanel({path,messages,session,onAuth,onMessage,expanded=false,historyError,onRetry}:{path:string;messages:Chat[];session:Session|null;onAuth:()=>void;onMessage:(m:Chat)=>void;expanded?:boolean;historyError?:string;onRetry:()=>void}) {
-  const [text,setText]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [text,setText]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[quick,setQuick]=useState(false);
   const listRef=useRef<HTMLDivElement|null>(null);
   useEffect(()=>{const div=listRef.current;if(div&&div.scrollHeight-div.scrollTop-div.clientHeight<200)div.scrollTop=div.scrollHeight;},[messages]);
-  async function send(e:React.FormEvent){e.preventDefault();if(!session){onAuth();return}if(!text.trim()||busy)return;setBusy(true);setError('');try {const r=await api<{message:Chat}>(path+'/chat',session.token,{text:text.trim()});onMessage(r.message);setText('');}catch(e){setError(humanError(e))}finally{setBusy(false)}}
+  async function postChat(message:string){if(!session){onAuth();return}if(!message.trim()||busy)return;setBusy(true);setError('');try {const r=await api<{message:Chat}>(path+'/chat',session.token,{text:message.trim()});onMessage(r.message);if(message===text)setText('');}catch(e){if(e instanceof ApiError&&e.status===503){setQuick(true);setError('AI moderation is temporarily unavailable. You can send a quick reaction or retry later.')}else setError(humanError(e))}finally{setBusy(false)}}
+  function send(e:React.FormEvent){e.preventDefault();void postChat(text)}
   return <section className={'panel chat-panel '+(expanded?'expanded':'')}><div className="panel-heading"><div><h2><MessageCircle className="heading-icon" size={17} aria-hidden="true"/> Fan chat</h2><p className="muted">Talk cricket with other fans.</p></div><span className="badge live-badge">Moderated</span></div>
     <div className="chat-messages" ref={listRef} role="log" aria-live="polite">{messages.length?messages.slice(-100).map(m=><article className="chat-message" key={m.id}><span className="avatar-small">{initials(m.name||'Fan')}</span><div><div className="chat-name"><strong>{m.name}</strong><time>{timeText(m.createdAt)}</time></div><p>{m.text}</p></div></article>):<div className="empty-state">No messages yet. Start the conversation.</div>}</div>
     {session?<form onSubmit={send} className="chat-compose"><label className="sr-only" htmlFor={expanded?'expanded-chat':'compact-chat'}>Chat message</label><input id={expanded?'expanded-chat':'compact-chat'} value={text} onChange={e=>setText(e.target.value.slice(0,500))} placeholder="Write a message…" maxLength={500}/><button className="button button-primary" disabled={!text.trim()||busy}>{busy?'…':'Send'}</button></form>:<button className="button button-light full" onClick={onAuth}>Sign in to chat</button>}
-    {historyError&&<p className="muted">{historyError} <button className="text-button" onClick={onRetry}>Retry</button></p>}{error&&<p role="alert" className="error-text">{error}</p>}<small className="muted chat-note">5 messages per 10 seconds · be respectful</small>
+    {quick&&session&&<div className="suggestions" aria-label="Quick chat reactions">{CHAT_PRESETS.map(p=><button className="suggestion" type="button" key={p} disabled={busy} onClick={()=>void postChat(p)}>{p}</button>)}</div>}{historyError&&<p className="muted">{historyError} <button className="text-button" onClick={onRetry}>Retry</button></p>}{error&&<p role="alert" className="error-text">{error}</p>}<small className="muted chat-note">5 messages per 10 seconds · be respectful</small>
   </section>
 });
 function DialogShell({title,onClose,children}:{title:string;onClose:()=>void;children:React.ReactNode}) {
@@ -310,7 +323,7 @@ function AuthPage({mode,setMode,onBack,onHome,onSession}:{mode:AuthMode;setMode:
   async function submit(e:React.FormEvent){
     e.preventDefault();if(active.current)return;
     const ctrl=new AbortController();active.current=ctrl;setBusy(true);setError('');
-    try{const s=await api<Session>('/api/auth/'+mode,undefined,signup?{name,email,password}:{email,password},ctrl.signal);if(!s?.token||!s.user?.id||!s.user?.email||!s.user?.name)throw new Error('Invalid sign-in response. Check that the backend is running.');if(!ctrl.signal.aborted)onSession(s)}
+    try{const s=await api<Session>('/api/auth/'+mode,undefined,signup?{name,email,password}:{email,password},ctrl.signal);if(!validSession(s))throw new Error('Invalid sign-in response. Check that the backend is running.');if(!ctrl.signal.aborted)onSession(s)}
     catch(e){if(!ctrl.signal.aborted)setError(e instanceof ApiError&&e.status===401?'Invalid email or password.':humanError(e))}
     finally{active.current=null;if(!ctrl.signal.aborted)setBusy(false)}
   }

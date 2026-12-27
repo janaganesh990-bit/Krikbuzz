@@ -16,6 +16,13 @@ describe('Groq budget configuration and header parsing',()=>{
     vi.stubEnv('GROQ_REQUESTS_PER_MINUTE','NaN')
     expect(groqBudgetLimits().perMinute).toBe(0)
   })
+  it('paces active single-instance production audiences without raising any daily caps',()=>{
+    vi.stubEnv('NODE_ENV','production');vi.stubEnv('EVENT_BUS',undefined)
+    for(const key of ['GROQ_REQUESTS_PER_MINUTE','GROQ_REQUESTS_PER_DAY','GROQ_COMMENTARY_REQUESTS_PER_MINUTE','GROQ_COMMENTARY_REQUESTS_PER_DAY','GROQ_COMMENTARY_MIN_INTERVAL_MS'])vi.stubEnv(key,undefined)
+    expect(groqBudgetLimits()).toEqual({perMinute:6,perDay:80,commentaryPerMinute:4,commentaryPerDay:40,commentaryMinIntervalMs:30_000})
+    vi.stubEnv('EVENT_BUS','redis')
+    expect(groqBudgetLimits().commentaryMinIntervalMs).toBe(2_160_000)
+  })
   it('validates durations and supports precise reset hints',()=>{
     expect(parseResetDuration('1h2m3.5s')).toBe(3_723_500)
     expect(parseResetDuration('250ms')).toBe(250)
