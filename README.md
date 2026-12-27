@@ -18,6 +18,8 @@ docker compose up -d db
 npm run dev
 ```
 
+On macOS/Linux, use `cp .env.example .env` instead of `Copy-Item`. See [the environment template](.env.example); configure secrets locally, never commit `.env`.
+
 Open http://localhost:5173 (development frontend). API: http://localhost:3000/api/health. Demo WebSocket: `ws://localhost:3000/ws?matchId=demo&since=0`.
 
 For production-style local runs: `npm run build`, then `npm start` and open http://localhost:3000.
@@ -33,6 +35,43 @@ For production-style local runs: `npm run build`, then `npm start` and open http
 - `SIMULATION_MATCH_IDS`: optional comma-separated lowercase match IDs; `demo` is always included, at most three total. The app defaults to `demo,south-derby` (two active fictional T20 fixtures) when unset. Set `SIMULATION_MATCH_IDS=demo` to pause the extra fixture while preserving history. Use `demo,practice-a,practice-b` locally to exercise three isolated matches. Each simulated match owns its score, event sequences, prediction windows and chat. Extra simulations increase resource use and AI demand.
 
 See [Security](docs/security.md). Use an isolated database for tests; simulation continuously writes records.
+
+## Reviewer test access
+
+- Guest: open the live link without an account to follow the two simulated matches and view scorecards.
+- Shared public **fan-only** reviewer login (verified on 27 Dec 2026):
+  - Email: `reviewer-demo-20261227@krikbuzz.example`
+  - Password: `KrikbuzzDemoFan!2026`
+- This deliberately public, disposable account has no administrative privileges or personal data. Shared predictions and rate limits apply; create your own fan account to test independent predictions and chat. Never reuse this public password elsewhere.
+- Admin: configure a private local `ADMIN_EMAIL` and `ADMIN_PASSWORD` in your own environment. No production administrator login or other secret is published. Fan access to simulation was verified to return HTTP 403.
+
+## Feature status
+
+| Requirement | Release status |
+| --- | --- |
+| M1 Auth and roles | Signup, login, bearer tokens and server-side fan/admin authorization implemented. |
+| M2 Live feed | Persistent sequence numbers and legal-ball scorekeeping; two independent fictional T20 fixtures, including required `demo`. |
+| M3 Realtime | Native WebSocket fan-out and ordered reconnect replay; 100-client sample benchmark linked above. |
+| M4 Predictions | Per-over locking, unique predictions, bucket scoring and live leaderboard. |
+| M5 Fan chat | Match-specific realtime chat, rate limiting and abuse moderation. Free-provider outage restricts arbitrary text rather than bypassing moderation. |
+| M6 AI | Asynchronous Groq commentary with deterministic fallback, stored-data answers and refusal of unsupported questions. AI provider quotas mean not every line is model-generated; this limitation is visible in the release evidence. |
+| M7 Product quality | Responsive matchday UI, authenticated flows, loading/error/empty states and keyboard-accessible controls; tested browser workflows. |
+| G1 Distributed hub | Optional Redis topology for local evaluation; the free production deployment is a single instance. |
+| Extra intelligence | Historical-data ML estimates and match analytics; fictional-match estimates are not guarantees. |
+
+## AI usage log
+
+Development was AI-assisted. This disclosure distinguishes development assistance from the runtime AI feature.
+
+| Stage | Usage and verification |
+| --- | --- |
+| Planning and architecture | ChatGPT and specialist agents assisted requirements analysis, system design, latency plan and release prioritization; project choices were reviewed with the project owner. |
+| Implementation | AI-assisted TypeScript/React, PostgreSQL, simulation, auth, WebSocket/replay, predictions, chat and AI integration; AI-assisted integration of a teammate-provided frontend design. |
+| Testing and debugging | AI assistance for tests, database and deployment troubleshooting, performance instrumentation and measured regression checks. Evidence and runnable commands are linked in this README. |
+| Documentation | AI-assisted README, architecture, security and deployment notes; limitations are explicitly stated. |
+| Runtime | Groq generates asynchronous ball commentary, supports moderation and grounded Q&A; numerical/statistical answers are computed from stored match data, with controlled fallback and refusal where data is insufficient. |
+
+No claim is made that the repository was authored without AI help. The submitter should review and understand the implementation and comply with the challenge's authorship rules.
 
 ## Verification
 
