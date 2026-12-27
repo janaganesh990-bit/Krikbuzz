@@ -1,5 +1,6 @@
 /** Disposable, loopback-only PostgreSQL test; no Groq or production requests. */
 import assert from 'node:assert/strict';
+import {ASK_QUESTIONS,availableQuestions} from '../shared/ask-questions.js';
 import express from 'express';
 import {createServer} from 'node:http';
 import {randomUUID} from 'node:crypto';
@@ -46,6 +47,14 @@ try{
   check(ask.status===200&&ask.body.source==='deterministic'&&ask.body.asOfSeq===7,'grounded Ask remains available without provider');
   check(ask.body.evidence.range.firstSeq===1&&ask.body.evidence.range.lastSeq===7,'over evidence includes exact stored seq range');
   check(ask.body.evidence.facts.some((f:any)=>f.label==='Runs'&&f.value==='7'),'evidence uses the same stored total');
+  for(const q of ASK_QUESTIONS){
+    const r=await api.post('/api/matches/demo/ask').set(auth).send({question:q.question});
+    check(r.status===200&&r.body.source==='deterministic'&&r.body.evidence?.intent===q.intent&&r.body.asOfSeq===7&&!/not available from the stored data/i.test(r.body.answer),'supported catalogue: '+q.question);
+  }
+  const stored=(await pool.query("SELECT state FROM matches WHERE id='demo'")).rows[0].state;
+  check(availableQuestions(stored,true).some(q=>q.intent==='previous_over'),'completed over shown to authenticated fans');
+  check(!availableQuestions(stored,false).some(q=>q.intent==='previous_over'),'guest catalogue only shows snapshot answerable questions');
+  check(!availableQuestions(stored,true).some(q=>q.group==='Chase'),'chase questions hidden before chase');
   const unsupported=await api.post('/api/matches/demo/ask').set(auth).send({question:'What is the weather tomorrow?'});
   check(unsupported.status===200&&unsupported.body.evidence===null&&/not available/i.test(unsupported.body.answer),'refusal has no invented evidence');
   await new Promise(r=>setTimeout(r,2100));
@@ -54,6 +63,13 @@ try{
   check(JSON.stringify(snapshots[0].body)===JSON.stringify(snapshots.at(-1)!.body),'inference is deterministic per snapshot');
   await core.simulate('demo',single);const old=await api.get('/api/matches/demo/evidence/7');
   check(old.body.score.runs===7&&old.body.score.legalBalls===6,'old evidence remains exact after future delivery');
+  const wicket={...single,runs:0,batRuns:0,wicket:true};
+  for(let i=0;i<10;i++)await core.simulate('demo',wicket);
+  await core.simulate('demo',single);
+  const chase=await api.post('/api/matches/demo/ask').set(auth).send({question:'What is the target?'});
+  check(chase.status===200&&chase.body.answer==='The target is 9 runs.','chase target from actual stored innings');
+  const rate=await api.post('/api/matches/demo/ask').set(auth).send({question:'What is the required run rate?'});
+  check(rate.status===200&&rate.body.answer==='Required run rate: 0.40 runs per over.','chase required rate from actual legal deliveries');
   console.log(JSON.stringify({checks,database:'disposable PostgreSQL',provider:'disabled (no requests)'},null,2));
 }finally{
   if(oldKey===undefined)delete process.env.GROQ_API_KEY;else process.env.GROQ_API_KEY=oldKey;

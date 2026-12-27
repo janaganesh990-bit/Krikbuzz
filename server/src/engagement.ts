@@ -153,25 +153,27 @@ export function createEngagement({pool,app,requireAuth,broadcast,publishCommitte
   app.post('/api/matches/:id/ask',requireAuth,route(async(req,res)=>{
     const id=match(req),question=req.body?.question
     if(typeof question!=='string'||!question.trim()||question.length>500)throw new APIError(400,'Question must contain 1–500 characters')
-    await exists(pool,id)
     const classification=await classifyQuestion(question.trim(),groqBudget)
-    // Snapshot state then bound historic queries to its seq (read committed snapshots cannot see later data).
-    const result=await tx(pool,async c=>{
-      await c.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-      const m=await c.query('SELECT state,seq FROM matches WHERE id=$1',[id])
-      if(!m.rowCount)throw new APIError(404,'Match not found')
-      const state=m.rows[0].state,seq=Number(m.rows[0].seq)
-      let previousOver:{over:number; runs:number; deliveries:number; wickets:number; firstSeq:number; lastSeq:number}|null=null
-      if(classification.intent==='previous_over'){
-        const o=await c.query(`SELECT o."over",o.runs,count(b.seq)::int AS deliveries,
-           count(b.seq) FILTER (WHERE b.payload->>'wicket'='true')::int AS wickets, min(b.seq) AS first_seq, max(b.seq) AS last_seq
-           FROM overs o JOIN balls b ON (o.match_id=b.match_id AND o.innings=b.innings AND o."over"=b."over")
-           WHERE o.match_id=$1 AND o.innings=$2 AND o.status='completed' AND b.seq<=$3
-           GROUP BY o."over",o.runs ORDER BY o."over" DESC LIMIT 1`,[id,state.innings,seq])
-        if(o.rowCount)previousOver={over:Number(o.rows[0].over),runs:Number(o.rows[0].runs),deliveries:Number(o.rows[0].deliveries),wickets:Number(o.rows[0].wickets),firstSeq:Number(o.rows[0].first_seq),lastSeq:Number(o.rows[0].last_seq)}
-      }
-      return {answer:answerFromFacts(classification.intent,state,previousOver),source:classification.source,asOfSeq:seq,evidence:answerEvidence(classification.intent,state,seq,previousOver)}
-    })
+    // One MVCC statement: the authoritative score and optional previous-over
+    // aggregation see the same snapshot. No transaction setup/read/commit RTTs.
+    const query=classification.intent==='previous_over'?`
+      SELECT m.state,m.seq,o."over" AS previous_over,o.runs AS over_runs,
+        o.deliveries,o.wickets AS over_wickets,o.first_seq,o.last_seq
+      FROM matches m LEFT JOIN LATERAL (
+        SELECT o."over",o.runs,count(b.seq)::int AS deliveries,
+          count(b.seq) FILTER (WHERE b.payload->>'wicket'='true')::int AS wickets,
+          min(b.seq) AS first_seq,max(b.seq) AS last_seq
+        FROM overs o JOIN balls b ON (o.match_id=b.match_id AND o.innings=b.innings AND o."over"=b."over")
+        WHERE o.match_id=m.id AND o.innings=(m.state->>'innings')::int
+          AND o.status='completed' AND b.seq<=m.seq
+        GROUP BY o."over",o.runs ORDER BY o."over" DESC LIMIT 1
+      ) o ON true WHERE m.id=$1`:'SELECT state,seq FROM matches WHERE id=$1'
+    const {rows}=await pool.query(query,[id])
+    if(!rows[0])throw new APIError(404,'Match not found')
+    const row=rows[0],state=row.state,seq=Number(row.seq)
+    const previousOver=row.previous_over==null?null:{over:Number(row.previous_over),runs:Number(row.over_runs),
+      deliveries:Number(row.deliveries),wickets:Number(row.over_wickets),firstSeq:Number(row.first_seq),lastSeq:Number(row.last_seq)}
+    const result={answer:answerFromFacts(classification.intent,state,previousOver),source:classification.source,asOfSeq:seq,evidence:answerEvidence(classification.intent,state,seq,previousOver)}
     res.json(result)
   }))
 

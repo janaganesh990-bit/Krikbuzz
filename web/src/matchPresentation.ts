@@ -1,4 +1,6 @@
 import type { Batting, InningsState } from './types';
+import {catalogueIntent} from '../../shared/ask-questions';
+import {answerFromFacts} from '../../shared/ask-facts';
 
 /** Players enter in scorecard order in Krikbuzz; old innings summaries omit
  * striker/nonStriker. First two plus each replacement after a wicket are
@@ -15,7 +17,7 @@ export const SNAPSHOT_QUESTIONS=['Who is the top scorer?','What is the current r
 export function snapshotQuestion(question:string, score:InningsState|null): string|null {
   const normalized=question.trim().toLowerCase().replace(/[?!.]+$/,'');
   const idx=SNAPSHOT_QUESTIONS.findIndex(q=>q.toLowerCase().replace(/[?!.]+$/,'')===normalized);
-  if(idx<0)return null;
+  if(idx<0){const intent=catalogueIntent(question);if(!intent||intent==='previous_over')return null;return score?answerFromFacts(intent,score,null):'The scoreboard snapshot is not available yet. Try again when the match loads.';}
   if(!score)return 'The scoreboard snapshot is not available yet. Try again when the match loads.';
   if(idx===0){
     const players=score.batting||[];

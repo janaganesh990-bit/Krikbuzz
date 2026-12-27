@@ -70,7 +70,9 @@ try{
   check(stored.rows[0].total>0,'commentary worker updates persisted balls')
   check(events.some(e=>e.type==='commentary'&&e.commentarySource==='groq'),'commentary updates broadcast')
   const answer=await request(app).post('/api/matches/demo/ask').set('Authorization','Bearer '+tokens[3]).send({question:'Who is the top scorer?'})
-  check(answer.status===200&&answer.body.source==='groq'&&answer.body.answer.includes('runs'),'mock classified grounded Q&A')
+  check(answer.status===200&&answer.body.source==='deterministic'&&answer.body.answer.includes('runs'),'canonical grounded Q&A bypasses provider')
+  const paraphrase=await request(app).post('/api/matches/demo/ask').set('Authorization','Bearer '+tokens[3]).send({question:'Who leads the batting?'})
+  check(paraphrase.status===200&&paraphrase.body.source==='groq'&&paraphrase.body.answer===answer.body.answer,'Groq paraphrase uses identical grounded facts')
   console.log(JSON.stringify({checks,provider:'mocked',database:'PostgreSQL'},null,2))
 }finally{
   globalThis.fetch=originalFetch

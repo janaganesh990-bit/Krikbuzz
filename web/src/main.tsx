@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {Activity, ListOrdered, Target, MessageCircle, Sparkles, ArrowRight, Trophy, Radio, ChevronRight, ChartNoAxesCombined, ArrowLeft, Eye, EyeOff} from 'lucide-react';
 import {api,ApiError,humanError} from './api';
 import {CHAT_PRESETS} from '../../shared/chat-presets';
+import {availableQuestions} from '../../shared/ask-questions';
 import {AiStatusPanel} from './AiStatusPanel';
 import {useLive, type EngagementEvent} from './useLive';
 import type {Session, Ball, InningsState, Bucket, Prediction, Leader, Chat, Answer, OpenOver, Match} from './types';
@@ -340,6 +341,7 @@ function AuthPage({mode,setMode,onBack,onHome,onSession}:{mode:AuthMode;setMode:
 }
 function AskDialog({path,score,lastSeq,session,onClose,onAuth}:{path:string;score:InningsState|null;lastSeq:number;session:Session|null;onClose:()=>void;onAuth:()=>void}) {
   const [question,setQuestion]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[answer,setAnswer]=useState<Answer|null>(null);
+  const samples=availableQuestions(score,!!session);
   async function ask(q:string){
     if(busy||!q.trim())return;
     setQuestion(q);setError('');setAnswer(null);
@@ -350,8 +352,9 @@ function AskDialog({path,score,lastSeq,session,onClose,onAuth}:{path:string;scor
     }
     setBusy(true);try{setAnswer(await api<Answer>(path+'/ask',session.token,{question:q.trim()}))}catch(e){setError(humanError(e))}finally{setBusy(false)}
   }
-  return <DialogShell title="Ask the match" onClose={onClose}><p className="muted">Match intelligence based on stored cricket statistics, not external speculation.</p>{!session&&<p className="muted">Try the sample questions for deterministic answers from the scoreboard snapshot. Sign in for other questions and AI analysis.</p>}
-    <div className="suggestions">{(session?[...SNAPSHOT_QUESTIONS,'What happened in the previous over?']:SNAPSHOT_QUESTIONS).map(q=><button className="suggestion" disabled={busy} key={q} onClick={()=>ask(q)}>{q}</button>)}</div>
+  return <DialogShell title="Ask the match" onClose={onClose}><p className="muted">Match intelligence based on stored cricket statistics, not external speculation.</p>{!session&&<p className="muted">Try the sample questions from the scoreboard snapshot. Sign in to ask in your own words or explore past overs.</p>}
+    <div className="suggestions">{(samples.length?samples.slice(0,4).map(q=>q.question):[...SNAPSHOT_QUESTIONS]).map(q=><button className="suggestion" disabled={busy} key={q} onClick={()=>ask(q)}>{q}</button>)}</div>
+    {samples.length>4&&<details className="answer-evidence"><summary>More match questions ({samples.length-4})</summary><div className="suggestions">{samples.slice(4).map(({question:q})=><button className="suggestion" type="button" disabled={busy} key={q} onClick={()=>ask(q)}>{q}</button>)}</div></details>}
     <form className="ask-form" onSubmit={e=>{e.preventDefault();ask(question)}}><label htmlFor="ask-question">Your question</label><textarea id="ask-question" maxLength={500} rows={3} value={question} onChange={e=>setQuestion(e.target.value)} placeholder="Ask about this match…"/><button className="button button-primary full" disabled={!question.trim()||busy}>{busy?'Checking match data…':!session?'Try sample / sign in':'Get answer'}</button></form>
     {error&&<p className="error-text" role="alert">{error}</p>}{answer&&<div className="answer" role="status"><span className="ai-tag">{answer.source==='local-snapshot'?'Deterministic snapshot answer · not AI':answer.source==='groq'?'AI-classified · stored facts':'Stored-data answer'}</span><p>{answer.answer}</p>{answer.asOfSeq!=null&&<small>{answer.source==='local-snapshot'?'Scoreboard snapshot':'Stored match data'} · Sequence {answer.asOfSeq}</small>}{answer.evidence&&<details className="answer-evidence"><summary>View source evidence</summary><p className="muted">Match {answer.evidence.cycle} · Innings {answer.evidence.inningsNumber}</p>{answer.evidence.facts.length>0?<dl>{answer.evidence.facts.map(f=><React.Fragment key={f.label}><dt>{f.label}</dt><dd>{f.value}</dd></React.Fragment>)}</dl>:<p className="muted">No qualifying deliveries recorded.</p>}{answer.evidence.range&&<p>Deliveries #{answer.evidence.range.firstSeq}–#{answer.evidence.range.lastSeq}</p>}{(answer.evidence.range?.lastSeq??answer.evidence.asOfSeq)>0&&<a href={path+'/evidence/'+(answer.evidence.range?.lastSeq??answer.evidence.asOfSeq)} target="_blank" rel="noopener noreferrer">Open recorded scoring snapshot (JSON)</a>}</details>}</div>}
   </DialogShell>
