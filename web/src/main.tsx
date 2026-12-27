@@ -1,17 +1,20 @@
 import React, {memo, useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Activity, ListOrdered, Target, MessageCircle, Sparkles, ArrowRight, Trophy, Radio, ChevronRight} from 'lucide-react';
+import {Activity, ListOrdered, Target, MessageCircle, Sparkles, ArrowRight, Trophy, Radio, ChevronRight, ChartNoAxesCombined, ArrowLeft, Eye, EyeOff} from 'lucide-react';
 import {api,humanError} from './api';
 import {AiStatusPanel} from './AiStatusPanel';
 import {useLive, type EngagementEvent} from './useLive';
 import type {Session, Ball, InningsState, Bucket, Prediction, Leader, Chat, Answer, OpenOver, Match} from './types';
 import { battingStatus, snapshotQuestion, SNAPSHOT_QUESTIONS } from './matchPresentation';
+import {LandingBrand, LandingPage, type CatalogMatch} from './LandingPage';
+import {DEFAULT_MATCH,parseRoute,routeHref,type AppRoute,type AuthMode} from './appRoute';
 import './styles.css';
 
-const DEFAULT_MATCH='demo';
+// Analytics is loaded only when selected; default live score payload stays small.
+const AnalyticsPanel=React.lazy(()=>import('./AnalyticsPanel').then(m=>({default:m.AnalyticsPanel})));
 function matchPath(matchId:string) {return '/api/matches/'+encodeURIComponent(matchId)}
 const BUCKETS:Bucket[]=['0-5','6-10','11+'];
-type Tab='live'|'scorecard'|'predict'|'chat';
+type Tab='live'|'scorecard'|'analytics'|'predict'|'chat';
 const INITIAL_TAB:Tab='live';
 function readSession():Session|null {try{const s=sessionStorage.getItem('krikbuzz_session');return s?JSON.parse(s):null}catch{return null}}
 function formatNumber(n:number|undefined,decimals=2) {return Number.isFinite(Number(n))?Number(n).toFixed(decimals):'—'}
@@ -27,9 +30,22 @@ function connectionText(connection:string) {return connection==='live'?'Live con
 function initials(s:string) {return s.split(/\s+/).slice(0,2).map(w=>w[0]).join('').toUpperCase() || '?'}
 function timeText(date:string) {const d=new Date(date);return isNaN(d.getTime())?'':d.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}
 
-type CatalogMatch=Match & {simulationActive?:boolean};
 function App() {
-  const [matchId,setMatchId]=useState(DEFAULT_MATCH);
+  const [route,setRoute]=useState<AppRoute>(()=>parseRoute(location.pathname,location.search));
+  const [session,setSession]=useState<Session|null>(readSession);
+  useEffect(()=>{const pop=()=>setRoute(parseRoute(location.pathname,location.search));window.addEventListener('popstate',pop);return()=>window.removeEventListener('popstate',pop)},[]);
+  const navigate=useCallback((next:AppRoute,replace=false)=>{
+    const href=routeHref(next);
+    if(location.pathname+location.search+location.hash!==href)history[replace?'replaceState':'pushState'](null,'',href);
+    setRoute(next);window.scrollTo({top:0,behavior:'auto'});
+  },[]);
+  const saveSession=useCallback((s:Session|null)=>{
+    setSession(s);try{if(s)sessionStorage.setItem('krikbuzz_session',JSON.stringify(s));else sessionStorage.removeItem('krikbuzz_session')}catch{/* session remains available in memory */}
+  },[]);
+  const goLanding=useCallback(()=>navigate({view:'landing'}),[navigate]);
+  const goMatch=useCallback((id=DEFAULT_MATCH)=>navigate({view:'match',matchId:id}),[navigate]);
+  const matchId=route.view==='landing'?DEFAULT_MATCH:route.matchId;
+  const openAuth=useCallback((mode:AuthMode)=>navigate({view:'auth',mode,matchId,from:route.view==='match'?'match':'landing'}),[navigate,matchId,route.view]);
   const [matches,setMatches]=useState<CatalogMatch[]>([]);
   const [listError,setListError]=useState('');
   const [loadingMatches,setLoadingMatches]=useState(true);
@@ -47,15 +63,12 @@ function App() {
     .finally(()=>{if(!controller.signal.aborted)setLoadingMatches(false)});
     return ()=>controller.abort();
   },[refresh]);
-  return <MatchCentre key={matchId} matchId={matchId} matches={matches} onMatch={setMatchId} listError={listError} loadingMatches={loadingMatches} refreshMatches={()=>setRefresh(n=>n+1)}/>;
+  return route.view==='landing'?<LandingPage matches={matches} loadingMatches={loadingMatches} listError={listError} onRetry={()=>setRefresh(n=>n+1)} isSignedIn={!!session} userName={session?.user.name} onExploreMatches={goMatch} onGetStarted={()=>openAuth('signup')} onSignIn={()=>openAuth('login')}/>:route.view==='auth'?<AuthPage key={route.mode} mode={route.mode} onHome={goLanding} onBack={()=>navigate(route.from==='match'?{view:'match',matchId:route.matchId}:{view:'landing'},true)} setMode={mode=>navigate({...route,mode},true)} onSession={s=>{saveSession(s);navigate({view:'match',matchId:route.matchId},true)}}/>:<MatchCentre key={matchId} matchId={matchId} matches={matches} onMatch={goMatch} session={session} saveSession={saveSession} onAuth={openAuth} onHome={goLanding} listError={listError} loadingMatches={loadingMatches} refreshMatches={()=>setRefresh(n=>n+1)}/>;
 }
 
-function MatchCentre({matchId,matches,onMatch,listError,loadingMatches,refreshMatches}:{matchId:string;matches:CatalogMatch[];onMatch:(id:string)=>void;listError:string;loadingMatches:boolean;refreshMatches:()=>void}) {
+function MatchCentre({matchId,matches,onMatch,session,saveSession,onAuth,onHome,listError,loadingMatches,refreshMatches}:{matchId:string;matches:CatalogMatch[];onMatch:(id:string)=>void;session:Session|null;saveSession:(s:Session|null)=>void;onAuth:(mode:AuthMode)=>void;onHome:()=>void;listError:string;loadingMatches:boolean;refreshMatches:()=>void}) {
   const PATH=matchPath(matchId);
-  const [session,setSession]=useState<Session|null>(readSession);
   const [tab,setTab]=useState<Tab>(INITIAL_TAB);
-  const [authOpen,setAuthOpen]=useState(false);
-  const [authMode,setAuthMode]=useState<'login'|'signup'>('login');
   const [askOpen,setAskOpen]=useState(false);
   const [leaders,setLeaders]=useState<Leader[]>([]);
   const [messages,setMessages]=useState<Chat[]>([]);
@@ -83,10 +96,7 @@ function MatchCentre({matchId,matches,onMatch,listError,loadingMatches,refreshMa
   },[upsertMessage]);
   const {match,score,balls,connection,lastSeq,syncedAt,fromCache,error,retry}=useLive(matchId,handleEvent);
   const paused=(match?.simulationActive??matches.find(m=>m.id===matchId)?.simulationActive)===false;
-  function saveSession(s:Session|null) {
-    setSession(s);if(s)sessionStorage.setItem('krikbuzz_session',JSON.stringify(s));else sessionStorage.removeItem('krikbuzz_session');
-  }
-  const requireAuth=useCallback(()=>{setAuthMode('login');setAuthOpen(true)},[]);
+  const requireAuth=useCallback(()=>onAuth('login'),[onAuth]);
   const submitPrediction=useCallback((p:Prediction)=>{setPredictions(old=>[p,...old.filter(x=>x.innings!==p.innings||x.over!==p.over)]);setPredictionVersion(n=>n+1)},[]);
   const retryLeaderboard=useCallback(()=>setLeaderVersion(v=>v+1),[]);
   const retryChat=useCallback(()=>setChatVersion(v=>v+1),[]);
@@ -124,17 +134,17 @@ function MatchCentre({matchId,matches,onMatch,listError,loadingMatches,refreshMa
   return <div className="app">
     <header className="site-header">
       <div className="header-inner">
-        <a className="brand" href="/" aria-label="Krikbuzz Live home"><span className="brand-mark" aria-hidden="true"><Activity size={22} strokeWidth={2.7}/></span><span>krikbuzz<span className="brand-dot">.</span><span className="brand-live">LIVE</span></span></a>
+        <a className="brand" href="/" aria-label="Krikbuzz Live home" onClick={e=>{if(!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&!e.altKey&&e.button===0){e.preventDefault();onHome()}}}><span className="brand-mark" aria-hidden="true"><Activity size={22} strokeWidth={2.7}/></span><span>krikbuzz<span className="brand-dot">.</span><span className="brand-live">LIVE</span></span></a>
         <nav className="global-nav" aria-label="Main navigation"><button className={'nav-link '+(tab==='live'?'active':'')} onClick={()=>nav('live')}>Match centre</button><button className={'nav-link '+(tab==='scorecard'?'active':'')} onClick={()=>nav('scorecard')}>Scorecard</button><button className={'nav-link '+(tab==='predict'?'active':'')} onClick={()=>nav('predict')}>Predictions</button></nav>
         <div className="header-actions">
-          {session?<><span className="account-pill"><span className="avatar-small">{initials(session.user.name)}</span><span className="account-name">{session.user.name}</span>{session.user.role==='admin'&&<span className="badge">Admin</span>}</span><button className="button button-light small" onClick={()=>saveSession(null)}>Sign out</button></>:<><button className="button button-light small" onClick={requireAuth}>Sign in</button><button className="button button-primary small" onClick={()=>{setAuthMode('signup');setAuthOpen(true)}}>Join</button></>}
+          {session?<><span className="account-pill"><span className="avatar-small">{initials(session.user.name)}</span><span className="account-name">{session.user.name}</span>{session.user.role==='admin'&&<span className="badge">Admin</span>}</span><button className="button button-light small" onClick={()=>saveSession(null)}>Sign out</button></>:<><button className="button button-light small" onClick={requireAuth}>Sign in</button><button className="button button-primary small" onClick={()=>onAuth('signup')}>Join</button></>}
         </div>
       </div>
     </header>
     <main className="page-shell">
-      
+      <div className="inner-back-bar"><button className="global-back-btn" onClick={onHome}><ArrowLeft size={16} aria-hidden="true"/> Back to home</button></div>
       <div className="page-intro">
-        <div><p className="eyebrow"><Radio size={14} aria-hidden="true"/> MATCH CENTRE</p><h1>Matchday<span className="title-dot">.</span></h1><p className="subtitle">{score?.battingTeam?.name&&score?.bowlingTeam?.name?score.battingTeam.name+' vs '+score.bowlingTeam.name:'Live T20 cricket'}</p></div>
+        <div><p className="eyebrow"><Radio size={14} aria-hidden="true"/> MATCH CENTRE</p><h1>Matchday<span className="title-dot">.</span></h1><p className="subtitle">{score?.battingTeam?.name&&score?.bowlingTeam?.name?score.battingTeam.name+' vs '+score.bowlingTeam.name:'Simulated T20 cricket'}</p></div>
         <div className="match-controls"><div className={'connection '+(paused?'paused':connection)}><span className="connection-dot" />{paused&&connection==='live'?'Simulation paused':connectionText(connection)}</div>
           {syncedAt&&<time className="sync-time" dateTime={syncedAt}>{fromCache?'Cached as of':'Last synced'} {new Date(syncedAt).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'})}</time>}</div>
       </div>
@@ -158,13 +168,14 @@ function MatchCentre({matchId,matches,onMatch,listError,loadingMatches,refreshMa
         <div className="score-bottom"><span>Simulated match · not a real sporting event</span>{session?.user.role==='admin'&&<button className="button button-light small" disabled={adminBusy} onClick={simulate}>{adminBusy?'Sending…':'Simulate delivery'}</button>}{adminError&&<span className="error-text">{adminError}</span>}</div>
       </section>
       <nav className="match-tabs" id="match-tabs" aria-label="Match sections">
-        {([{id:'live',label:'Live',icon:Activity},{id:'scorecard',label:'Scorecard',icon:ListOrdered},{id:'predict',label:'Predict',icon:Target},{id:'chat',label:'Chat',icon:MessageCircle}] as const).map(t=><button className={tab===t.id?'tab active':'tab'} key={t.id} onClick={()=>nav(t.id)} aria-current={tab===t.id?'page':undefined}><t.icon size={18} aria-hidden="true"/>{t.label}</button>)}
+        {([{id:'live',label:'Live',icon:Activity},{id:'scorecard',label:'Scorecard',icon:ListOrdered},{id:'analytics',label:'Analytics',icon:ChartNoAxesCombined},{id:'predict',label:'Predict',icon:Target},{id:'chat',label:'Chat',icon:MessageCircle}] as const).map(t=><button className={tab===t.id?'tab active':'tab'} key={t.id} onClick={()=>nav(t.id)} aria-current={tab===t.id?'page':undefined}><t.icon size={18} aria-hidden="true"/>{t.label}</button>)}
         <button className="tab ask-tab" onClick={()=>setAskOpen(true)}><Sparkles size={18} aria-hidden="true"/> <span>Ask the match</span><ChevronRight size={16} className="ask-chevron" aria-hidden="true"/></button>
       </nav>
       <div className="content-grid" id="match-content">
         <div className="primary-content">
           {tab==='live'&&<><BallFeed balls={balls} connection={paused?'paused':connection}/><CurrentPlayers score={score}/></>}
           {tab==='scorecard'&&<Scorecard score={score}/>}
+          {tab==='analytics'&&<React.Suspense fallback={<section className="panel empty-state" role="status">Loading analytics…</section>}><AnalyticsPanel matchId={matchId} lastSeq={lastSeq} live={connection==='live'&&!paused&&!fromCache}/></React.Suspense>}
           {tab==='predict'&&<><PredictionPanel {...predictionProps}/><section className="panel"><div className="panel-heading"><h2>Your predictions</h2><span className="badge">{predictions.length}</span></div>{!session?<p className="empty-state">Sign in to track your predictions.</p>:predictions.length?<div className="history-list">{predictions.map(p=><div className="history-row" key={p.id}><span>Innings {p.innings} · Over {p.over}</span><strong>{p.bucket} runs</strong><span className="badge">{p.status}{p.points!=null?' · '+p.points+' pts':''}</span></div>)}</div>:<p className="empty-state">No predictions yet. Pick a bucket for the next over.</p>}</section></>}
           {tab==='chat'&&<ChatPanel path={PATH} messages={messages} session={session} onAuth={requireAuth} onMessage={upsertMessage} historyError={chatError} onRetry={retryChat} expanded />}
         </div>
@@ -178,7 +189,6 @@ function MatchCentre({matchId,matches,onMatch,listError,loadingMatches,refreshMa
       </div>
       <footer className="site-footer"><strong>krikbuzz live</strong><span>Built for cricket fans · simulated T20 data</span></footer>
     </main>
-    {authOpen&&<AuthDialog mode={authMode} setMode={setAuthMode} onClose={()=>setAuthOpen(false)} onSession={s=>{saveSession(s);setAuthOpen(false)}}/>}
     {askOpen&&<AskDialog path={PATH} score={score} lastSeq={lastSeq} session={session} onClose={()=>setAskOpen(false)} onAuth={()=>{setAskOpen(false);requireAuth()}}/>}
   </div>;
 }
@@ -292,10 +302,28 @@ function DialogShell({title,onClose,children}:{title:string;onClose:()=>void;chi
   useEffect(()=>{const previous=document.activeElement as HTMLElement|null;const el=ref.current;el?.focus();function escape(e:KeyboardEvent){if(e.key==='Escape')onClose();if(e.key==='Tab'&&el){const controls=Array.from(el.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),a[href]'));if(!controls.length)return;const first=controls[0],last=controls[controls.length-1];if(e.shiftKey&&(document.activeElement===first||document.activeElement===el)){e.preventDefault();last.focus()}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus()}}}document.addEventListener('keydown',escape);return()=>{document.removeEventListener('keydown',escape);previous?.focus()}},[]);
   return <div className="dialog-backdrop" onClick={onClose}><div ref={ref} tabIndex={-1} className="dialog" role="dialog" aria-modal="true" aria-label={title} onClick={e=>e.stopPropagation()}><div className="panel-heading"><h2>{title}</h2><button className="close-button" onClick={onClose} aria-label="Close dialog">×</button></div>{children}</div></div>
 }
-function AuthDialog({mode,setMode,onClose,onSession}:{mode:'login'|'signup';setMode:(mode:'login'|'signup')=>void;onClose:()=>void;onSession:(s:Session)=>void}) {
-  const [name,setName]=useState(''),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
-  async function submit(e:React.FormEvent){e.preventDefault();setBusy(true);setError('');try{const s=await api<Session>('/api/auth/'+mode,undefined,mode==='signup'?{name,email,password}:{email,password});onSession(s)}catch(e){setError(humanError(e))}finally{setBusy(false)}}
-  return <DialogShell title={mode==='signup'?'Join Krikbuzz Live':'Welcome back'} onClose={onClose}><p className="muted">{mode==='signup'?'Create a fan account to predict overs and join the conversation.':'Sign in to your fan account.'}</p><form className="auth-form" onSubmit={submit}>{mode==='signup'&&<label>Full name<input required value={name} maxLength={80} autoComplete="name" onChange={e=>setName(e.target.value)}/></label>}<label>Email address<input required type="email" value={email} autoComplete="email" onChange={e=>setEmail(e.target.value)}/></label><label>Password<input required type="password" minLength={mode==='signup'?8:1} value={password} autoComplete={mode==='signup'?'new-password':'current-password'} onChange={e=>setPassword(e.target.value)}/></label>{mode==='signup'&&<small className="muted">At least 8 characters.</small>}{error&&<p className="error-text" role="alert">{error}</p>}<button className="button button-primary full" disabled={busy}>{busy?'Please wait…':mode==='signup'?'Create fan account':'Sign in'}</button></form><p className="switch-mode">{mode==='signup'?'Already registered?':'New to Krikbuzz?'} <button className="text-button" onClick={()=>{setMode(mode==='signup'?'login':'signup');setError('')}}>{mode==='signup'?'Sign in':'Create account'}</button></p></DialogShell>
+function AuthPage({mode,setMode,onBack,onHome,onSession}:{mode:AuthMode;setMode:(mode:AuthMode)=>void;onBack:()=>void;onHome:()=>void;onSession:(s:Session)=>void}) {
+  const [name,setName]=useState(''),[email,setEmail]=useState(''),[password,setPassword]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),[show,setShow]=useState(false);
+  const active=useRef<AbortController|null>(null), heading=useRef<HTMLHeadingElement>(null);
+  const signup=mode==='signup';
+  useEffect(()=>{heading.current?.focus();return()=>active.current?.abort()},[]);
+  async function submit(e:React.FormEvent){
+    e.preventDefault();if(active.current)return;
+    const ctrl=new AbortController();active.current=ctrl;setBusy(true);setError('');
+    try{const s=await api<Session>('/api/auth/'+mode,undefined,signup?{name,email,password}:{email,password},ctrl.signal);if(!ctrl.signal.aborted)onSession(s)}
+    catch(e){if(!ctrl.signal.aborted)setError(humanError(e))}
+    finally{active.current=null;if(!ctrl.signal.aborted)setBusy(false)}
+  }
+  return <div className="landing-shell auth-shell"><header className="landing-nav-wrap"><div className="landing-container landing-nav"><LandingBrand onClick={onHome}/></div></header><main className="landing-container auth-view">
+    <div className="auth-topbar"><button className="global-back-btn auth-back" onClick={onBack}><ArrowLeft size={16} aria-hidden="true"/> Go back</button></div>
+    <section className="auth-page-card panel">
+      <div className="auth-illustration-col"><div className="auth-art-mark"><Activity size={56} strokeWidth={1.8} aria-hidden="true"/></div><div className="auth-illustration-caption"><h2>Make every ball count.</h2><p>Predict the next over, climb the fan leaderboard and join the conversation.</p></div><div className="auth-art-icons" aria-hidden="true"><Target size={22}/><Trophy size={22}/><MessageCircle size={22}/></div></div>
+      <div className="auth-form-col"><h1 ref={heading} tabIndex={-1}>{signup?'Join Krikbuzz Live':'Welcome back'}</h1><p className="muted">{signup?'Create a fan account.':'Sign in to your fan account.'}</p>
+        <form className="auth-form" onSubmit={submit}>{signup&&<label>Full name<input required value={name} maxLength={80} autoComplete="name" onChange={e=>setName(e.target.value)}/></label>}<label>Email address<input required type="email" value={email} autoComplete="email" onChange={e=>setEmail(e.target.value)}/></label><label>Password<span className="password-field"><input required type={show?'text':'password'} minLength={signup?8:1} value={password} autoComplete={signup?'new-password':'current-password'} onChange={e=>setPassword(e.target.value)}/><button type="button" className="password-toggle" aria-label={show?'Hide password':'Show password'} aria-pressed={show} onClick={()=>setShow(v=>!v)}>{show?<EyeOff size={18} aria-hidden="true"/>:<Eye size={18} aria-hidden="true"/>}</button></span></label>{signup&&<small className="muted">At least 8 characters.</small>}{error&&<p className="error-text" role="alert">{error}</p>}<button className="landing-btn landing-btn-primary full auth-submit" disabled={busy}>{busy?'Please wait…':signup?'Create fan account':'Sign in'}</button></form>
+        <p className="switch-mode">{signup?'Already registered?':'New to Krikbuzz?'} <button className="text-button" onClick={()=>setMode(signup?'login':'signup')} disabled={busy}>{signup?'Sign in':'Create account'}</button></p>
+      </div>
+    </section>
+  </main></div>
 }
 function AskDialog({path,score,lastSeq,session,onClose,onAuth}:{path:string;score:InningsState|null;lastSeq:number;session:Session|null;onClose:()=>void;onAuth:()=>void}) {
   const [question,setQuestion]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState(''),[answer,setAnswer]=useState<Answer|null>(null);
@@ -312,7 +340,7 @@ function AskDialog({path,score,lastSeq,session,onClose,onAuth}:{path:string;scor
   return <DialogShell title="Ask the match" onClose={onClose}><p className="muted">Match intelligence based on stored cricket statistics, not external speculation.</p>{!session&&<p className="muted">Try the sample questions for deterministic answers from the scoreboard snapshot. Sign in for other questions and AI analysis.</p>}
     <div className="suggestions">{(session?[...SNAPSHOT_QUESTIONS,'What happened in the previous over?']:SNAPSHOT_QUESTIONS).map(q=><button className="suggestion" disabled={busy} key={q} onClick={()=>ask(q)}>{q}</button>)}</div>
     <form className="ask-form" onSubmit={e=>{e.preventDefault();ask(question)}}><label htmlFor="ask-question">Your question</label><textarea id="ask-question" maxLength={500} rows={3} value={question} onChange={e=>setQuestion(e.target.value)} placeholder="Ask about this match…"/><button className="button button-primary full" disabled={!question.trim()||busy}>{busy?'Checking match data…':!session?'Try sample / sign in':'Get answer'}</button></form>
-    {error&&<p className="error-text" role="alert">{error}</p>}{answer&&<div className="answer" role="status"><span className="ai-tag">{answer.source==='local-snapshot'?'Deterministic snapshot answer · not AI':'Match answer'}</span><p>{answer.answer}</p>{answer.asOfSeq!=null&&<small>Stored match data · Sequence {answer.asOfSeq}</small>}</div>}
+    {error&&<p className="error-text" role="alert">{error}</p>}{answer&&<div className="answer" role="status"><span className="ai-tag">{answer.source==='local-snapshot'?'Deterministic snapshot answer · not AI':answer.source==='groq'?'AI-classified · stored facts':'Stored-data answer'}</span><p>{answer.answer}</p>{answer.asOfSeq!=null&&<small>{answer.source==='local-snapshot'?'Scoreboard snapshot':'Stored match data'} · Sequence {answer.asOfSeq}</small>}{answer.evidence&&<details className="answer-evidence"><summary>View source evidence</summary><p className="muted">Match {answer.evidence.cycle} · Innings {answer.evidence.inningsNumber}</p>{answer.evidence.facts.length>0?<dl>{answer.evidence.facts.map(f=><React.Fragment key={f.label}><dt>{f.label}</dt><dd>{f.value}</dd></React.Fragment>)}</dl>:<p className="muted">No qualifying deliveries recorded.</p>}{answer.evidence.range&&<p>Deliveries #{answer.evidence.range.firstSeq}–#{answer.evidence.range.lastSeq}</p>}{(answer.evidence.range?.lastSeq??answer.evidence.asOfSeq)>0&&<a href={path+'/evidence/'+(answer.evidence.range?.lastSeq??answer.evidence.asOfSeq)} target="_blank" rel="noopener noreferrer">Open recorded scoring snapshot (JSON)</a>}</details>}</div>}
   </DialogShell>
 }
 

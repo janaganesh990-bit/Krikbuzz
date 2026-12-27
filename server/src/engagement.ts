@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { answerFromFacts, classifyQuestion, generateCommentaryBatch, hasGroq, moderate, renderCommentary } from './ai.js'
 import { appendOutboxEvents, distributedEvents, tx } from './db.js'
 import { createGroqBudget, GroqBudgetError, migrateGroqBudget } from './groq-budget.js'
+import { answerEvidence } from './evidence.js'
 import { recordCount,recordTiming } from './performance.js'
 
 export type Bucket='0-5'|'6-10'|'11+'
@@ -154,16 +155,16 @@ export function createEngagement({pool,app,requireAuth,broadcast,publishCommitte
       const m=await c.query('SELECT state,seq FROM matches WHERE id=$1',[id])
       if(!m.rowCount)throw new APIError(404,'Match not found')
       const state=m.rows[0].state,seq=Number(m.rows[0].seq)
-      let previousOver=null
+      let previousOver:{over:number; runs:number; deliveries:number; wickets:number; firstSeq:number; lastSeq:number}|null=null
       if(classification.intent==='previous_over'){
         const o=await c.query(`SELECT o."over",o.runs,count(b.seq)::int AS deliveries,
-           count(b.seq) FILTER (WHERE b.payload->>'wicket'='true')::int AS wickets
+           count(b.seq) FILTER (WHERE b.payload->>'wicket'='true')::int AS wickets, min(b.seq) AS first_seq, max(b.seq) AS last_seq
            FROM overs o JOIN balls b ON (o.match_id=b.match_id AND o.innings=b.innings AND o."over"=b."over")
            WHERE o.match_id=$1 AND o.innings=$2 AND o.status='completed' AND b.seq<=$3
            GROUP BY o."over",o.runs ORDER BY o."over" DESC LIMIT 1`,[id,state.innings,seq])
-        if(o.rowCount)previousOver={over:Number(o.rows[0].over),runs:Number(o.rows[0].runs),deliveries:Number(o.rows[0].deliveries),wickets:Number(o.rows[0].wickets)}
+        if(o.rowCount)previousOver={over:Number(o.rows[0].over),runs:Number(o.rows[0].runs),deliveries:Number(o.rows[0].deliveries),wickets:Number(o.rows[0].wickets),firstSeq:Number(o.rows[0].first_seq),lastSeq:Number(o.rows[0].last_seq)}
       }
-      return {answer:answerFromFacts(classification.intent,state,previousOver),source:classification.source,asOfSeq:seq}
+      return {answer:answerFromFacts(classification.intent,state,previousOver),source:classification.source,asOfSeq:seq,evidence:answerEvidence(classification.intent,state,seq,previousOver)}
     })
     res.json(result)
   }))

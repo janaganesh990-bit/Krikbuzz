@@ -53,3 +53,7 @@ Read [latency instrumentation, distributed local topology, benchmark evidence an
 ## V3 AI reliability
 
 [Shared Groq budget, queue recovery, admin diagnostics, and release gates](docs/v3-phase-2.md). All provider calls in production use conservative app-side request caps and a persisted 429 cooldown; deterministic fallback stays available under budget pressure. Do not upgrade the provider or hosting plan.
+
+## V3 Phase 3A — Cricket intelligence
+
+[Training, analytics, evidence and release checkpoint](docs/v3-phase-3a.md). The model is trained on historical Cricsheet T20I data and runs in Node.js without external model calls. Predictions on fictional teams are estimates, not empirically validated for the simulator.

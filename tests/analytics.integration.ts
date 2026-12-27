@@ -1,0 +1,90 @@
+/** Local PostgreSQL only: actual scoring writes + public analytics route.
+ * No real AI calls, production credentials or remote resources. */
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
+import express from 'express';
+import pg from 'pg';
+import request from 'supertest';
+import { migrateCore } from '../server/src/db.js';
+import { migrateEngagement } from '../server/src/engagement.js';
+import { createCore } from '../server/src/core.js';
+import { loadAnalytics, registerAnalytics, type MatchAnalytics } from '../server/src/analytics.js';
+import type { BallOutcome } from '../server/src/scoring.js';
+
+const url=process.env.TEST_DATABASE_URL;
+if(!url||!['localhost','127.0.0.1','[::1]'].includes(new URL(url).hostname))
+  throw new Error('Set TEST_DATABASE_URL to disposable loopback PostgreSQL');
+const schema='analytics_'+randomUUID().replaceAll('-','');
+const control=new pg.Pool({connectionString:url});
+await control.query('CREATE SCHEMA '+schema);
+const pool=new pg.Pool({connectionString:url,options:'-c search_path='+schema});
+let core:Awaited<ReturnType<typeof createCore>>|undefined;
+const app=express(),api=request(app),server=createServer(app);
+app.use(express.json());
+let checks=0;
+const check=(v:unknown,message:string)=>{assert(v,message);checks++};
+const single:BallOutcome={runs:1,batRuns:1,extras:0,extraType:null,legal:true,wicket:false};
+const wide:BallOutcome={runs:1,batRuns:0,extras:1,extraType:'wide',legal:false,wicket:false};
+const noBall:BallOutcome={runs:5,batRuns:4,extras:1,extraType:'no-ball',legal:false,wicket:false};
+const wicket:BallOutcome={runs:0,batRuns:0,extras:0,extraType:null,legal:true,wicket:true};
+const six:BallOutcome={runs:6,batRuns:6,extras:0,extraType:null,legal:true,wicket:false};
+const data=async(cycle:number|null=null)=>loadAnalytics(pool,'demo',cycle);
+try{
+  await migrateCore(pool);await migrateEngagement(pool);
+  registerAnalytics(app,pool);
+  core=await createCore(app,server,pool);
+  const empty=await api.get('/api/matches/demo/analytics');
+  check(empty.status===200,'analytics contract');
+  check(empty.body.asOfSeq===0&&empty.body.innings.length===1&&empty.body.innings[0].oversData.length===0,'empty innings state represented');
+  check((await api.get('/api/matches/unknown/analytics')).status===404,'missing match');
+  for(const raw of ['-1','0','x','2.5','9999999999999'])check((await api.get('/api/matches/demo/analytics?cycle='+raw)).status===400,'invalid historical cycle rejected');
+  check((await api.get('/api/matches/demo/analytics?cycle=2')).status===404,'future cycle rejected');
+  check((await api.get('/api/matches/demo/analytics?cycle=1&cycle=2')).status===400,'repeated cycle rejected');
+  const firstWide=await core.simulate('demo',wide);
+  const wideOnly=await data();
+  const w=wideOnly.innings[0];
+  check(w.runs===1&&w.extras===1&&w.legalBalls===0&&w.overs==='0.0'&&w.runRate===0,'wide-only over does not consume legal ball');
+  check(w.oversData[0].runs===1&&!w.oversData[0].complete&&w.oversData[0].seq===firstWide.seq,'wide chart point and evidence');
+  await core.simulate('demo',noBall);
+  await core.simulate('demo',single); // legal free-hit, clears free hit
+  await core.simulate('demo',wicket);
+  for(let i=0;i<4;i++)await core.simulate('demo',single);
+  const afterOver=await data();
+  const i=afterOver.innings[0],o=i.oversData[0];
+  check(i.runs===11&&i.legalBalls===6&&i.overs==='1.0'&&i.wickets===1&&i.extras===2,'completed over totals include no-ball and wide');
+  check(i.runRate===11&&o.legalBalls===6&&o.complete&&o.cumulativeRuns===11&&o.wickets===1&&o.seq===afterOver.asOfSeq,'chart exact at over end');
+  check(i.wicketsTimeline.length===1&&i.wicketsTimeline[0].runs===7&&i.wicketsTimeline[0].ballNumber===2&&i.wicketsTimeline[0].seq===4,'wicket event has original delivery evidence');
+  for(let j=0;j<9;j++)await core.simulate('demo',wicket);
+  const completed=await data(),f=completed.innings[0];
+  check(f.complete&&f.wickets===10&&f.legalBalls===15&&f.overs==='2.3','all-out mid-over correctly final');
+  check(f.oversData.length===3&&!f.oversData[2].complete&&f.oversData[2].legalBalls===3&&f.oversData[2].wickets===3,'partial final over exact');
+  check(f.wicketsTimeline.length===10&&f.wicketsTimeline.at(-1)?.wickets===10,'all first-innings wickets retained');
+  await core.simulate('demo',six);
+  const chase=await data();
+  check(chase.innings.length===2&&chase.innings[1].target===12&&chase.innings[1].runs===6&&chase.innings[1].inningsNumber===2,'second innings target');
+  check(chase.innings[0].teamId!==chase.innings[1].teamId,'innings distinguished by batting team');
+  await core.simulate('demo',six);
+  const won=await data();
+  check(won.innings[1].complete&&won.innings[1].legalBalls===2&&won.matchResult?.includes('won by 10 wickets'),'partial-over chase match result');
+  const oldCycleEnd=won.asOfSeq;
+  await core.simulate('demo',wide);
+  const nextCycle=await data();
+  check(nextCycle.cycle===2&&nextCycle.currentCycle===2&&nextCycle.innings.length===1&&nextCycle.innings[0].innings===3,'cycle resets chart data');
+  check(nextCycle.innings[0].teamId===chase.innings[1].teamId,'batting order switches across cycle');
+  const historical=await api.get('/api/matches/demo/analytics?cycle=1');
+  const h:MatchAnalytics=historical.body;
+  check(historical.status===200&&h.cycle===1&&h.currentCycle===2&&h.asOfSeq===nextCycle.asOfSeq,'historical snapshot labelled with current watermark');
+  check(h.matchResult===won.matchResult&&h.innings[1].oversData[0].seq===oldCycleEnd&&h.innings[0].runs===11,'historical facts and evidence retained after loop');
+  const count=await pool.query('SELECT count(*)::int AS n FROM balls');
+  check(count.rows[0].n===nextCycle.asOfSeq,'analytics route has no scoring side effects');
+  check(historical.headers['cache-control']==='no-store','response is no-store despite short internal coalescing');
+  const concurrent=await Promise.all(Array.from({length:20},()=>api.get('/api/matches/demo/analytics?cycle=1')));
+  check(concurrent.every(r=>r.status===200&&JSON.stringify(r.body)===JSON.stringify(h)),'parallel fan analytics snapshot consistency');
+  console.log(JSON.stringify({checks,database:'PostgreSQL',provider:'none',history:'cycle-aware',scoring:'unchanged'}));
+}finally{
+  await core?.stop();
+  await pool.end();
+  await control.query('DROP SCHEMA '+schema+' CASCADE');
+  await control.end();
+}

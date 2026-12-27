@@ -96,7 +96,7 @@ try{
  });
  const evalJs=async expression=>(await call('Runtime.evaluate',{expression,returnByValue:true})).result.value;
  await call('Runtime.enable');
- await call('Page.navigate',{url:'http://127.0.0.1:'+port+'/'});
+ await call('Page.navigate',{url:'http://127.0.0.1:'+port+'/?view=match&match=demo'});
  await until(()=>evalJs("document.querySelector('.score-sequence')?.textContent?.includes('#2')&&document.querySelector('.score-number')?.textContent?.startsWith('4/0')"),'initial score snapshot');
  const compact=await until(()=>connections.find(c=>c.compact),'compact websocket');
  await until(()=>evalJs("document.querySelectorAll('.timeline-event').length===2"),'ordered initial history replay');

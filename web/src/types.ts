@@ -20,5 +20,6 @@ export type Bucket = '0-5' | '6-10' | '11+';
 export interface Prediction {id: string; innings: number; over: number; bucket: Bucket; points?: number; status: string}
 export interface Leader {userId: string; name: string; points: number; predictions: number; correct: number; rank: number}
 export interface Chat {id: string; userId: string; name: string; text: string; createdAt: string}
-export interface Answer {answer: string; source?: string; asOfSeq?: number}
+export interface Answer {answer: string; source?: string; asOfSeq?: number; evidence?: {intent:string;innings:number;inningsNumber:number;cycle:number;asOfSeq:number;facts:{label:string;value:string}[];range:{firstSeq:number;lastSeq:number}|null}|null}
 export interface OpenOver {innings: number; over: number}
+
