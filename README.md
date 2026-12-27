@@ -1,6 +1,10 @@
 # Krikbuzz Live
 
-Real-time simulated T20 cricket match centre for the Accio Job full-stack developer challenge. Original fictional teams, no live sports-data feed. See [approved plan](docs/plan.md).
+Real-time simulated T20 cricket match centre for the Accio Job full-stack developer challenge. Original fictional teams, no live sports-data feed. See [architecture and current release](ARCHITECTURE.md) and [approved plan](docs/plan.md).
+
+**Live demo:** https://krikbuzz-live-1qqs.onrender.com — two independent fictional T20 matches.
+
+**Latest verified release (27 Dec 2026):** 100 simultaneous fans (50 per room), 1,000/1,000 live receipts, zero sequence errors, maximum generation-to-receipt latency 701.5 ms; 120/120 missed deliveries recovered across 20 reconnecting fans. Tests are measured samples, not an uptime or unlimited-capacity guarantee. See [test commands](docs/multi-match-release.md).
 
 ## Local development
 
@@ -48,7 +52,7 @@ Read [latency instrumentation, distributed local topology, benchmark evidence an
 
 ## V3 foundation checkpoint
 
-[Scope, AI production diagnosis, test gates and limitations](docs/v3-phase-1.md). Production remains the existing Oregon service; optional simulators are not enabled there.
+[Scope, AI production diagnosis, test gates and limitations](docs/v3-phase-1.md). This is a historical checkpoint; production remains the existing Oregon service and now enables two fixtures by default.
 
 ## V3 AI reliability
 
