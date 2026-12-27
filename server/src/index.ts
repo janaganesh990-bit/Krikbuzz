@@ -6,6 +6,7 @@ import {resolve} from 'node:path';
 import {createPool,migrateCore} from './db';
 import {requireAuth} from './auth';
 import {createCore} from './core';
+import {FEATURED_MATCH_ID} from './scoring';
 import {createEngagement,migrateEngagement} from './engagement';
 import {createEventBus} from './event-bus';
 import {perfSnapshot,stopPerf} from './performance';
@@ -35,7 +36,7 @@ async function main(){
   const distributed=process.env.EVENT_BUS==='redis';
   const publishCommitted=distributed?()=>bus?.wake():undefined;
   const engagement=await createEngagement({pool,app,requireAuth:requireAuth(pool),broadcast:(matchId:string,event:unknown)=>core.hub.broadcast(matchId,event),publishCommitted,hasAudience:()=>Boolean(core?.hub.connectionCount())});
-  core=await createCore(app,server,pool,{onBall:engagement.onBall,afterBall:engagement.afterBall,publishCommitted});
+  core=await createCore(app,server,pool,{onBall:engagement.onBall,afterBall:engagement.afterBall,publishCommitted},process.env.SIMULATION_MATCH_IDS??FEATURED_MATCH_ID);
   bus=await createEventBus(pool,core.hub);
   app.use('/api',(_req,res)=>res.status(404).json({error:'Endpoint not found'}));
   const assets=resolve(process.cwd(),'web/dist');

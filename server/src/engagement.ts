@@ -234,6 +234,7 @@ export function createEngagement({pool,app,requireAuth,broadcast,publishCommitte
   const queueLimit=bounded('COMMENTARY_QUEUE_LIMIT',48,1,120)
   const cadence=bounded('COMMENTARY_BATCH_INTERVAL_MS',8000,1000,60000)
   let timer:ReturnType<typeof setInterval>|undefined,flight:Promise<void>|undefined
+  let lastClaimedMatch:string|null=null
 
   async function sweepQueue(enabled:boolean){
     // Freshness ranking excludes finished jobs and live leases. A migration
@@ -278,7 +279,8 @@ export function createEngagement({pool,app,requireAuth,broadcast,publishCommitte
       const availability=await groqBudget.availability('commentary')
       if(!availability.allowed){recordCount('commentary.budget_deferred');return}
 
-      // Claim one match per provider request, newest first. The budget is
+      // Claim one match per provider request, rotating away from the previous
+      // match when any other match has fresh work. Newest first within a room. The budget is
       // still atomically reserved by the actual provider fetch (availability
       // above is only an advisory optimization). A fresh token fences stale
       // completion even when we refund a claim that never reached the API.
@@ -290,7 +292,7 @@ export function createEngagement({pool,app,requireAuth,broadcast,publishCommitte
             WHERE ((status='pending' AND next_attempt_at<=clock_timestamp())
                 OR (status='running' AND lease_until<=clock_timestamp()))
                 AND attempts<$2 AND created_at>clock_timestamp()-($3::int*interval '1 second')
-            ORDER BY created_at DESC,seq DESC,match_id LIMIT 1
+            ORDER BY (match_id IS NOT DISTINCT FROM $5::text),created_at DESC,seq DESC,match_id LIMIT 1
           ), chosen AS (
             SELECT j.match_id,j.seq FROM ai_jobs j JOIN selected_match m USING(match_id)
             WHERE ((j.status='pending' AND j.next_attempt_at<=clock_timestamp())
@@ -303,11 +305,12 @@ export function createEngagement({pool,app,requireAuth,broadcast,publishCommitte
             lease_until=clock_timestamp()+interval '45 seconds',claim_token=$4,updated_at=clock_timestamp()
           FROM chosen c WHERE j.match_id=c.match_id AND j.seq=c.seq
           RETURNING j.match_id,j.seq,j.attempts
-        `,[Math.min(maxBatch,queueLimit),maxAttempts,maxAgeSeconds,claimToken])
+        `,[Math.min(maxBatch,queueLimit),maxAttempts,maxAgeSeconds,claimToken,lastClaimedMatch])
         return r.rows
       })
       if(!jobs.length)return
       const matchId=String(jobs[0].match_id)
+      lastClaimedMatch=matchId
       try{
         const found=await pool.query('SELECT seq,payload FROM balls WHERE match_id=$1 AND seq=ANY($2::bigint[]) ORDER BY seq',[matchId,jobs.map(j=>j.seq)])
         const balls=found.rows.map((r:any)=>({...r.payload,seq:Number(r.seq)}))

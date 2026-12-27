@@ -3,6 +3,13 @@ export const TEAMS = [
   {id:'MW',name:'Mumbai Wolves',shortName:'MW',players:['Rahul Mehta','Yash Patel','Aman Jain','Varun Shah','Dhruv Sethi','Kabir Singh','Neel Verma','Rohan Desai','Jay Malhotra','Sahil Gupta','Aryan Bhat']}
 ];
 export type Team = typeof TEAMS[number];
+export const SOUTH_DERBY_TEAMS:Team[]=[
+  {id:'BS',name:'Bengaluru Strikers',shortName:'BS',players:['Aarav Shetty','Nikhil Gowda','Vivek Hegde','Rohan Iyer','Karthik Rao','Manoj Prasad','Akash Bhat','Suraj Pai','Tejas Kulkarni','Varun Menon','Darshan Nayak']},
+  {id:'HT',name:'Hyderabad Titans',shortName:'HT',players:['Sai Reddy','Arvind Naidu','Abhinav Kumar','Ravi Varma','Vamsi Krishna','Manish Gupta','Naveen Rao','Rohit Goud','Siddharth Raju','Harsha Teja','Kiran Babu']}
+];
+export const FEATURED_MATCH_ID='south-derby';
+export function teamsForMatch(matchId:string):Team[]{return matchId===FEATURED_MATCH_ID?SOUTH_DERBY_TEAMS:TEAMS;}
+
 export type Batting = {player:string,runs:number,balls:number,fours:number,sixes:number,dismissed:boolean,dismissal:string|null};
 export type Bowling = {player:string,runs:number,wickets:number,balls:number,overs:string,economy:number};
 export type Summary = {innings:number, inningsNumber:number,battingTeam:Team,bowlingTeam:Team,runs:number,wickets:number,overs:string,legalBalls:number,extras:number,batting:Batting[],bowling:Bowling[]};
@@ -16,11 +23,11 @@ export type State = Summary & {
 export type BallOutcome = { runs:number; batRuns:number; extras:number; extraType:'wide'|'no-ball'|null; legal:boolean; wicket:boolean };
 export const oversDisplay = (legalBalls:number):string => Math.floor(legalBalls/6)+'.'+legalBalls%6;
 export const rate = (runs:number,legalBalls:number):number => legalBalls===0?0:Number((runs*6/legalBalls).toFixed(2));
-export function initialState(cycle=1, innings=1, inningsNumber=1, history:Summary[]=[]):State {
+export function initialState(cycle=1, innings=1, inningsNumber=1, history:Summary[]=[],teams:Team[]=TEAMS):State {
   const battingIndex=inningsNumber===1?(cycle-1)%2:cycle%2;
-  const battingTeam=TEAMS[battingIndex],bowlingTeam=TEAMS[1-battingIndex];
+  const battingTeam=teams[battingIndex],bowlingTeam=teams[1-battingIndex];
   return {
-    cycle,innings,inningsNumber,teams:TEAMS,battingTeam,bowlingTeam,battingIndex,status:'live',
+    cycle,innings,inningsNumber,teams,battingTeam,bowlingTeam,battingIndex,status:'live',
     runs:0,wickets:0,legalBalls:0,overs:'0.0',runRate:0,extras:0,target:inningsNumber===2?history[0].runs+1:null,
     striker:battingTeam.players[0],nonStriker:battingTeam.players[1],bowler:bowlingTeam.players[6],nextBatter:2,
     batting:battingTeam.players.map(player=>({player,runs:0,balls:0,fours:0,sixes:0,dismissed:false,dismissal:null})),
@@ -35,8 +42,8 @@ function summary(state:State):Summary{
 export function advanceInnings(state:State):State {
   if (!state.inningsComplete) return state;
   return state.inningsNumber===1
-    ? initialState(state.cycle,state.innings+1,2,[summary(state)])
-    : initialState(state.cycle+1,state.innings+1,1,[]);
+    ? initialState(state.cycle,state.innings+1,2,[summary(state)],state.teams)
+    : initialState(state.cycle+1,state.innings+1,1,[],state.teams);
 }
 export function randomOutcome(state:State,random=Math.random):BallOutcome{
   const r=random();

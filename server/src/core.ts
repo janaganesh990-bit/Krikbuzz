@@ -5,7 +5,7 @@ import { appendOutboxEvents,distributedEvents,tx } from './db.js';
 import { recordCount,recordTiming } from './performance.js';
 import { setupAuth,provisionAdmin,requireAdmin } from './auth.js';
 import { createHub } from './realtime.js';
-import { initialState,advanceInnings,randomOutcome,applyBall,fallbackCommentary } from './scoring.js';
+import { initialState,teamsForMatch,advanceInnings,randomOutcome,applyBall,fallbackCommentary } from './scoring.js';
 import type { State,BallOutcome } from './scoring.js';
 export type BallContext = { matchId:string, innings:number,over:number,ball:any,overComplete:boolean,inningsComplete:boolean,overRuns:number,voidOver:boolean };
 type Hooks={
@@ -24,13 +24,13 @@ const matchResponse=(row:any)=>({...row.state,id:row.id,seq:Number(row.seq),stat
 async function ensureOver(c:PoolClient,matchId:string,innings:number,over:number){
   await c.query('INSERT INTO overs(match_id,innings,"over",status,runs) VALUES($1,$2,$3,\'open\',0) ON CONFLICT DO NOTHING',[matchId,innings,over]);
 }
-export async function createCore(app:Express,server:Server,pool:Pool,hooks:Hooks={}) {
-  const matchIds=simulationMatchIds();
+export async function createCore(app:Express,server:Server,pool:Pool,hooks:Hooks={},configuredMatchIds=process.env.SIMULATION_MATCH_IDS) {
+  const matchIds=simulationMatchIds(configuredMatchIds);
   const scheduledIds=new Set(matchIds);
   // Seed missing matches without replacing existing state, sequences or predictions.
   await tx(pool,async c=>{
     for(const matchId of [...matchIds].sort()){
-      await c.query('INSERT INTO matches(id,seq,state) VALUES($1,0,$2) ON CONFLICT(id) DO NOTHING',[matchId,JSON.stringify(initialState())]);
+      await c.query('INSERT INTO matches(id,seq,state) VALUES($1,0,$2) ON CONFLICT(id) DO NOTHING',[matchId,JSON.stringify(initialState(1,1,1,[],teamsForMatch(matchId)))]);
       const {rows}=await c.query('SELECT state FROM matches WHERE id=$1 FOR UPDATE',[matchId]);
       const state=rows[0].state as State;
       if(state.predictionOver!==null) await ensureOver(c,matchId,state.predictionInnings,state.predictionOver);

@@ -26,7 +26,7 @@ For production-style local runs: `npm run build`, then `npm start` and open http
 - `GROQ_API_KEY`: your own Groq API key. No key means degraded mode, not fully compliant AI operation. Do not commit it.
 - `GROQ_MODEL`: structured-output capable model, default `openai/gpt-oss-20b`.
 - `BALL_INTERVAL_MS`: defaults to 2500.
-- `SIMULATION_MATCH_IDS`: optional comma-separated lowercase match IDs; `demo` is always included, at most three total. Leave unset on free production hosting. Use `demo,practice-a,practice-b` locally to exercise isolated matches. Each simulated match owns its score, event sequences, prediction windows and chat. Extra simulations increase resource use and AI demand.
+- `SIMULATION_MATCH_IDS`: optional comma-separated lowercase match IDs; `demo` is always included, at most three total. The app defaults to `demo,south-derby` (two active fictional T20 fixtures) when unset. Set `SIMULATION_MATCH_IDS=demo` to pause the extra fixture while preserving history. Use `demo,practice-a,practice-b` locally to exercise three isolated matches. Each simulated match owns its score, event sequences, prediction windows and chat. Extra simulations increase resource use and AI demand.
 
 See [Security](docs/security.md). Use an isolated database for tests; simulation continuously writes records.
 
