@@ -1,0 +1,46 @@
+/** Real app + disposable local PostgreSQL; run with Vite and API active.
+ * CHROME_PATH=/path/to/chromium node tests/auth-browser.mjs */
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {randomUUID} from 'node:crypto';
+import WebSocket from 'ws';
+const base=new URL(process.env.TEST_BASE_URL||'http://127.0.0.1:5173');
+assert(['127.0.0.1','localhost'].includes(base.hostname),'local QA only');
+const profile=await mkdtemp(join(tmpdir(),'krikbuzz-auth-browser-'));
+const chrome=spawn(process.env.CHROME_PATH||'chromium',['--headless','--no-sandbox','--disable-dev-shm-usage','--disable-gpu','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],{stdio:'ignore'});
+let ws,id=0;const pending=new Map(),errors=[],checks=[];
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+async function until(fn,label,timeout=12000){const start=Date.now();while(Date.now()-start<timeout){const result=await fn();if(result)return result;await pause(100)}throw Error('Timed out: '+label)}
+function call(method,params={}){const n=++id;return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(n);reject(Error(method+' timeout'))},8000);pending.set(n,{resolve,reject,timer});ws.send(JSON.stringify({id:n,method,params}))})}
+const ev=async expression=>{try{return (await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true})).result?.value}catch(e){if(/navigated|context.*destroyed|Cannot find context/i.test(String(e)))return false;throw e}};
+const check=async(fn,label)=>{await until(fn,label);checks.push(label)};
+const click=async text=>{await check(()=>ev(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}&&!b.disabled);if(!b)return false;b.click();return true})()`),'click '+text)};
+const fill=async(selector,value)=>{await check(()=>ev(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el)return false;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,${JSON.stringify(value)});el.dispatchEvent(new Event('input',{bubbles:true}));return true})()`),'fill '+selector)};
+const email='submission-qa-'+randomUUID()+'@example.test',password='Local-QA-Only-42!';
+try{
+ const port=await until(async()=>{try{return Number((await readFile(join(profile,'DevToolsActivePort'),'utf8')).split('\n')[0])||false}catch{return false}},'Chrome start',20000);
+ const targets=await(await fetch('http://127.0.0.1:'+port+'/json/list')).json();ws=new WebSocket(targets.find(t=>t.type==='page').webSocketDebuggerUrl);
+ await new Promise((r,j)=>{ws.once('open',r);ws.once('error',j)});
+ ws.on('message',raw=>{const m=JSON.parse(raw.toString());if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.text);const p=pending.get(m.id);if(p){clearTimeout(p.timer);pending.delete(m.id);m.error?p.reject(Error(m.error.message)):p.resolve(m.result)}});
+ await call('Runtime.enable');await call('Page.enable');
+ await call('Page.navigate',{url:new URL('/?view=auth&mode=signup&match=demo',base).href});
+ await check(()=>ev("document.querySelector('h1')?.textContent==='Join Krikbuzz Live'"),'signup page');
+ await fill('input[autocomplete=name]','Submission QA Fan');await fill('input[type=email]',email);await fill('input[type=password]',password);
+ await click('Create fan account');
+ await check(()=>ev("new URLSearchParams(location.search).get('view')==='match'&&JSON.parse(sessionStorage.getItem('krikbuzz_session')||'null')?.user?.role==='fan'"),'real signup created fan session');
+ await check(()=>ev("document.body.textContent.includes('Live connection')"),'live WebSocket after signup');
+ await check(()=>ev("fetch('/api/auth/me',{headers:{Authorization:'Bearer '+JSON.parse(sessionStorage.getItem('krikbuzz_session')).token}}).then(r=>r.ok)"),'real bearer token accepted');
+ await call('Page.navigate',{url:new URL('/?view=auth&mode=login&match=demo',base).href});
+ await check(()=>ev("document.querySelector('h1')?.textContent==='Welcome back'"),'login page');
+ await ev("sessionStorage.removeItem('krikbuzz_session')");
+ await fill('input[type=email]',email);await fill('input[type=password]','wrong-password');
+ await click('Sign in');await check(()=>ev("document.querySelector('[role=alert]')?.textContent.includes('Invalid email or password')"),'wrong password clear error');
+ await fill('input[type=password]',password);await click('Sign in');
+ await check(()=>ev("new URLSearchParams(location.search).get('view')==='match'&&!!JSON.parse(sessionStorage.getItem('krikbuzz_session')||'null')?.token"),'existing fan login succeeds');
+ await call('Page.reload');await check(()=>ev("document.body.textContent.includes('Submission QA Fan')"),'session retained on reload');
+ assert.deepEqual(errors,[],'browser exceptions');
+ console.log(JSON.stringify({passed:checks.length,checks,browserExceptions:errors.length,account:email,origin:base.origin}));
+}finally{ws?.close();chrome.kill();await pause(300);await rm(profile,{recursive:true,force:true}).catch(()=>{})}
