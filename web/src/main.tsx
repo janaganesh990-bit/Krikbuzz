@@ -2,6 +2,7 @@ import React, {memo, useCallback, useEffect, useMemo, useRef, useState} from 're
 import {createRoot} from 'react-dom/client';
 import {Activity, ListOrdered, Target, MessageCircle, Sparkles, ArrowRight, Trophy, Radio, ChevronRight} from 'lucide-react';
 import {api,humanError} from './api';
+import {AiStatusPanel} from './AiStatusPanel';
 import {useLive, type EngagementEvent} from './useLive';
 import type {Session, Ball, InningsState, Bucket, Prediction, Leader, Chat, Answer, OpenOver, Match} from './types';
 import { battingStatus, snapshotQuestion, SNAPSHOT_QUESTIONS } from './matchPresentation';
@@ -169,6 +170,7 @@ function MatchCentre({matchId,matches,onMatch,listError,loadingMatches,refreshMa
         </div>
         <aside className="sidebar">
           {tab!=='predict'&&<PredictionPanel {...predictionProps}/>}
+          {session?.user.role==='admin'&&<AiStatusPanel key={session.user.id} token={session.token}/>}
           <Leaderboard leaders={leaders} loading={engagementLoading} error={leaderError} user={session?.user.id} onRetry={retryLeaderboard}/>
           <section className="panel ask-card"><div className="ask-symbol"><Sparkles size={22} aria-hidden="true"/></div><div><h2>Ask the match</h2><p className="muted">Get answers from the stored match statistics.</p></div><button className="button button-light full" onClick={()=>setAskOpen(true)}>Ask a question <ArrowRight size={16} aria-hidden="true"/></button></section>
           {tab!=='chat'&&<ChatPanel path={PATH} messages={messages} session={session} onAuth={requireAuth} onMessage={upsertMessage} historyError={chatError} onRetry={retryChat} />}
