@@ -74,7 +74,7 @@ try{
  });
  const evalJs=async expression=>(await call('Runtime.evaluate',{expression,returnByValue:true})).result.value;
  const selectTab=label=>evalJs("Array.from(document.querySelectorAll('#match-tabs button')).find(b=>b.textContent.trim()==="+JSON.stringify(label)+").click()");
- await call('Runtime.enable');await call('Page.navigate',{url:'http://127.0.0.1:'+port+'/'});
+ await call('Runtime.enable');await call('Page.navigate',{url:'http://127.0.0.1:'+port+'/?view=match&match=demo'});
  await until(()=>evalJs("document.querySelector('.score-number')?.textContent.includes('4/0')"),'initial scoreboard');
  assert.equal(requests.length,0,'analytics endpoints not used by default');
  await selectTab('Analytics');
