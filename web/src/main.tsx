@@ -166,7 +166,7 @@ function MatchCentre({matchId,matches,onMatch,session,saveSession,onAuth,onHome,
         <select id="match-select" value={matchId} onChange={e=>onMatch(e.target.value)}>
           {!matches.some(m=>m.id===DEFAULT_MATCH)&&<option value={DEFAULT_MATCH}>Demo T20</option>}
           {matchId!==DEFAULT_MATCH&&!matches.some(m=>m.id===matchId)&&<option value={matchId}>{matchId}</option>}
-          {matches.map(m=><option key={m.id} value={m.id}>{m.id===DEFAULT_MATCH?'Demo T20':(m.state?.battingTeam?.name&&m.state?.bowlingTeam?.name?m.state.battingTeam.name+' vs '+m.state.bowlingTeam.name+' · '+m.id:m.id)}{m.simulationActive===false?' (paused)':''}</option>)}
+          {matches.map(m=><option key={m.id} value={m.id}>{m.state?.teams?.length===2?m.state.teams.map(t=>t.name).join(' vs '):m.id===DEFAULT_MATCH?'Demo T20':m.id}{m.simulationActive===false?' (paused)':''}</option>)}
         </select>
         {loadingMatches&&<span className="muted">Loading matches…</span>}
         {listError&&<span className="muted">{listError} <button className="text-button" onClick={refreshMatches}>Retry</button></span>}

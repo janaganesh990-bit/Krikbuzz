@@ -53,6 +53,19 @@ try{
  await click('Who is bowling now?');
  await check(()=>ev("document.querySelector('.answer')?.textContent.includes('is bowling over')"),'player question grounded');
  await ev("document.querySelector('.close-button').click()");
+ // New default fixture is exercised against the real API rather than a mock.
+ if(process.env.TEST_EXPECT_FEATURED_MATCH==='true'){
+   await check(()=>ev("Array.from(document.querySelectorAll('#match-select option')).some(o=>o.value==='south-derby')"),'featured match is selectable');
+   await ev("(()=>{const s=document.querySelector('#match-select');s.value='south-derby';s.dispatchEvent(new Event('change',{bubbles:true}))})()");
+   await check(()=>ev("new URLSearchParams(location.search).get('match')==='south-derby'&&document.body.textContent.includes('Bengaluru Strikers')&&document.body.textContent.includes('Hyderabad Titans')"),'featured match renders distinct teams');
+   await check(()=>ev("document.body.textContent.includes('Live connection')"),'featured live connection');
+   await ev("document.querySelector('.ask-tab').click()");
+   await click('What is the current score?');
+   await check(()=>ev("document.querySelector('.answer')?.textContent.includes('Bengaluru Strikers')||document.querySelector('.answer')?.textContent.includes('Hyderabad Titans')"),'featured Ask uses its own score');
+   await ev("document.querySelector('.close-button').click()");
+   await ev("(()=>{const s=document.querySelector('#match-select');s.value='demo';s.dispatchEvent(new Event('change',{bubbles:true}))})()");
+   await check(()=>ev("new URLSearchParams(location.search).get('match')==='demo'&&document.body.textContent.includes('Chennai Falcons')"),'switch back to original match');
+ }
  // Provider is intentionally disabled in this local release test.
  if(process.env.TEST_EXPECT_GROQ_DISABLED==='true'){
    await click('Chat');
