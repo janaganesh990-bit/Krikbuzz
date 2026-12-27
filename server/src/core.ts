@@ -69,10 +69,9 @@ export async function createCore(app:Express,server:Server,pool:Pool,hooks:Hooks
     if(!writer&&(running||distributedEvents()||process.env.NODE_ENV==='production'))
       throw Object.assign(new Error('Scoring writer is not ready'),{status:503});
     const started=performance.now(),generatedAt=new Date().toISOString();
-    const result=await tx(pool,async c=>{
-      const lockStarted=performance.now();
-      const {rows}=await c.query('SELECT seq,state FROM matches WHERE id=$1 FOR UPDATE',[matchId]);
-      recordTiming('score.read_lock_ms',performance.now()-lockStarted);
+    const result=await tx(pool,async (c,locked)=>{
+      if(!locked)throw new Error('Score transaction missing locked match');
+      const {rows}=locked;
       if(!rows[0])throw Object.assign(new Error('Match not found'),{status:404});
       const prev=advanceInnings(rows[0].state as State);
       const innings=prev.innings,over=prev.currentOver;
@@ -127,7 +126,7 @@ export async function createCore(app:Express,server:Server,pool:Pool,hooks:Hooks
       await appendOutboxEvents(c,matchId,events??[]);
       recordTiming('score.engagement_ms',performance.now()-engageStarted);
       return {ball,events:events??[]};
-    },{client:writer,label:'score'});
+    },{client:writer,label:'score',lockMatchId:matchId});
     recordTiming('score.generation_to_commit_ms',performance.now()-started);
     // All event delivery happens only after COMMIT; a distributed relay can
     // recover committed outbox events without relying on this process surviving.

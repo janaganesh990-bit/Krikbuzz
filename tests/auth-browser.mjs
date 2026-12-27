@@ -42,6 +42,17 @@ try{
  await fill('input[type=password]',password);await click('Sign in');
  await check(()=>ev("new URLSearchParams(location.search).get('view')==='match'&&!!JSON.parse(sessionStorage.getItem('krikbuzz_session')||'null')?.token"),'existing fan login succeeds');
  await call('Page.reload');await check(()=>ev("document.body.textContent.includes('Submission QA Fan')"),'session retained on reload');
+ await check(()=>ev("!!document.querySelector('.ask-tab')"),'Ask tab ready');
+ await ev("document.querySelector('.ask-tab').click()");
+ await click('Who is the top scorer?');
+ await check(()=>ev("document.querySelector('.answer')?.textContent.includes('Stored-data answer')"),'canonical Ask answer without provider');
+ await check(()=>ev("!![...document.querySelectorAll('summary')].find(s=>s.textContent.startsWith('More match questions'))"),'expanded catalogue available');
+ await ev("[...document.querySelectorAll('summary')].find(s=>s.textContent.startsWith('More match questions')).click()");
+ await click('How many balls are left?');
+ await check(()=>ev("document.querySelector('.answer')?.textContent.includes('legal deliveries remaining')"),'expanded prompt returns a valid answer');
+ await click('Who is bowling now?');
+ await check(()=>ev("document.querySelector('.answer')?.textContent.includes('is bowling over')"),'player question grounded');
+ await ev("document.querySelector('.close-button').click()");
  // Provider is intentionally disabled in this local release test.
  if(process.env.TEST_EXPECT_GROQ_DISABLED==='true'){
    await click('Chat');

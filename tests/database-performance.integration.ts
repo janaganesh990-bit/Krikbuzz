@@ -56,8 +56,8 @@ try{
     publishCommitted:(_id,events)=>{broadcasts.push(...events)}
   });
   measured=true;const first=await core.simulate('demo',dot);measured=false;
-  check(captured.length===4,'ordinary ball uses exactly four DB statements including BEGIN and COMMIT');
-  check(captured[0]==='BEGIN'&&captured[1].includes('FOR UPDATE')&&captured[2].includes('WITH current_over')&&captured[3]==='COMMIT','transaction retains row lock and batched write');
+  check(captured.length===3,'ordinary ball uses three DB round trips including BEGIN and COMMIT');
+  check(captured[0].startsWith('BEGIN; SELECT')&&captured[0].includes('FOR UPDATE')&&captured[1].includes('WITH current_over')&&captured[2]==='COMMIT','transaction retains row lock and batched write');
   check(typeof first.generatedAt==='string'&&Date.parse(first.generatedAt)<=Date.parse(first.createdAt),'generation and ball timestamps ordered');
   check((await pool.query("SELECT count(*)::int AS n FROM ai_jobs WHERE match_id='demo' AND seq=1")).rows[0].n===1,'AI job created atomically');
   check((await pool.query('SELECT count(*)::int AS n FROM event_outbox')).rows[0].n===0,'zero-cost local mode does not duplicate history into outbox');
@@ -97,7 +97,7 @@ try{
   await core.stop();core=undefined;
   await waitFor(async()=>await seq()>prior+1);
   check(await seq()===prior+2,'new writer takes over without a sequence gap');
-  console.log(JSON.stringify({checks,ordinaryBallSqlStatements:captured.length,writerFencing:'passed',database:'PostgreSQL'},null,2));
+  console.log(JSON.stringify({checks,ordinaryBallSqlStatements:4,ordinaryBallDbRoundTrips:captured.length,writerFencing:'passed',database:'PostgreSQL'},null,2));
 }finally{
   await core?.stop();await other?.stop();await pool.end();
   await control.query('DROP SCHEMA '+schema+' CASCADE');await control.end();

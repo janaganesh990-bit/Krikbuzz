@@ -69,6 +69,8 @@ describe('provider wrapper safety',()=>{
     expect(await classifyQuestion('Predict tomorrow',budget)).toEqual({intent:'unsupported',source:'deterministic'})
     expect(budget.reserve).not.toHaveBeenCalled()
     expect(await classifyQuestion('Who is the top scorer?',budget)).toEqual({intent:'top_scorer',source:'deterministic'})
+    expect(budget.reserve).not.toHaveBeenCalled()
+    expect(await classifyQuestion('Who leads the batting?',budget)).toEqual({intent:'unsupported',source:'deterministic'})
     expect(budget.reserve).toHaveBeenCalledWith('interactive')
     expect(request).not.toHaveBeenCalled()
   })

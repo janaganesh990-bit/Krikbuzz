@@ -12,18 +12,23 @@ export function answerEvidence(intent:AIIntent,state:State,seq:number,previousOv
   const add=(label:string,value:string|number)=>facts.push({label,value:String(value)});
   if(intent==='top_scorer'||intent==='strike_rate'){
     for(const p of state.batting.filter(p=>p.balls>0||p.runs>0))add(p.player,`${p.runs} runs · ${p.balls} balls`);
-  }else if(intent==='most_wickets'){
-    for(const p of state.bowling)add(p.player,`${p.wickets} wickets · ${p.balls} balls`);
-  }else if(intent==='boundaries'){
+  }else if(intent==='most_wickets'||intent==='economy'){
+    for(const p of state.bowling.filter(p=>intent!=='economy'||p.balls>0))add(p.player,intent==='economy'?`${p.runs} runs conceded · ${p.balls} legal balls`:`${p.wickets} wickets · ${p.balls} balls`);
+  }else if(['boundaries','fours','sixes'].includes(intent)){
     for(const p of state.batting.filter(p=>p.fours>0||p.sixes>0))add(p.player,`${p.fours} fours · ${p.sixes} sixes`);
   }else if(intent==='previous_over'){
     if(previousOver){add('Completed over',previousOver.over);add('Runs',previousOver.runs);add('Deliveries',previousOver.deliveries);add('Wickets',previousOver.wickets);}
   }else if(intent==='extras')add('Extras',state.extras);
-  else if(intent==='chase'){
+  else if(['chase','target','required_rate','balls_remaining'].includes(intent)){
     if(state.target!==null)add('Target',state.target);
-    add('Runs scored',state.runs);add('Legal deliveries',state.legalBalls);
-  }else{
-    add('Runs',state.runs);add('Wickets',state.wickets);add('Legal deliveries',state.legalBalls);
+    add('Runs scored',state.runs);add('Legal deliveries',state.legalBalls);add('Innings complete',String(state.inningsComplete));if(state.matchResult)add('Result',state.matchResult);
+  }else if(intent==='batting_pair'){add('Striker',state.striker);add('Non-striker',state.nonStriker);add('Innings complete',String(state.inningsComplete));}
+  else if(intent==='current_bowler'){add('Bowler',state.bowler);add('Over',state.currentOver);add('Innings complete',String(state.inningsComplete));}
+  else if(intent==='current_over'){add('Over',state.currentOver);add('Runs in over',state.currentOverRuns);add('Innings complete',String(state.inningsComplete));}
+  else if(intent==='innings'){add('Batting team',state.battingTeam.name);add('Bowling team',state.bowlingTeam.name);add('Innings',state.inningsNumber);}
+  else if(intent==='result'){add('Result',state.matchResult??'Not recorded');}
+  else{
+    add('Runs',state.runs);add('Wickets',state.wickets);add('Legal deliveries',state.legalBalls);if(intent==='wickets_remaining')add('Innings complete',String(state.inningsComplete));
   }
   const range=intent==='previous_over'&&previousOver?.firstSeq&&previousOver.lastSeq?{firstSeq:previousOver.firstSeq,lastSeq:previousOver.lastSeq}:null;
   return {intent,innings:state.innings,inningsNumber:state.inningsNumber,cycle:state.cycle,asOfSeq:seq,facts,range};

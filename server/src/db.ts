@@ -1,5 +1,5 @@
 import pg from 'pg';
-import type { Pool, PoolClient } from 'pg';
+import type { Pool, PoolClient, QueryResult } from 'pg';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { recordCount,recordTiming } from './performance.js';
@@ -45,15 +45,25 @@ export async function migrateCore(pool: Pool): Promise<void> {
   await pool.query(sql);
 }
 /** The caller can supply a checked-out writer connection holding the advisory lock. */
-export async function tx<T>(pool: Pool, fn: (client: PoolClient) => Promise<T>,
-    options:{client?:PoolClient,label?:string}={}): Promise<T> {
+export async function tx<T>(pool: Pool, fn: (client: PoolClient, lockedMatch?:QueryResult) => Promise<T>,
+    options:{client?:PoolClient,label?:string,lockMatchId?:string}={}): Promise<T> {
   const label=options.label||'db';
   const start=performance.now(), acquire=performance.now();
   const c = options.client??await pool.connect();
   recordTiming(label+'.pool_wait_ms',performance.now()-acquire);
   try {
-    await c.query('BEGIN');
-    const out = await fn(c);
+    let lockedMatch:QueryResult|undefined;
+    if(options.lockMatchId!==undefined){
+      // Simple-protocol batch: two SQL commands, one network round trip. The
+      // explicit transaction keeps the row lock until COMMIT, including on a
+      // pooled session; escapeLiteral safely quotes the match ID.
+      const lockStarted=performance.now();
+      const results=await c.query('BEGIN; SELECT seq,state FROM matches WHERE id='+pg.escapeLiteral(options.lockMatchId)+' FOR UPDATE') as unknown as QueryResult[];
+      if(!Array.isArray(results)||results.length!==2||results[0].command!=='BEGIN'||results[1].command!=='SELECT')throw new Error('Unexpected score lock response');
+      lockedMatch=results[1];
+      recordTiming(label+'.read_lock_ms',performance.now()-lockStarted);
+    }else await c.query('BEGIN');
+    const out = await fn(c,lockedMatch);
     const beforeCommit=performance.now();
     await c.query('COMMIT');
     recordTiming(label+'.commit_ms',performance.now()-beforeCommit);
